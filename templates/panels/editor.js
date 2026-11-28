@@ -466,7 +466,7 @@ function pptSlideAddOptions() {
   ];
 }
 
-function PptLightbox({ project, selected, busy, imagePending, dirty, dataDirty, onOpenSlide, onMoveSlide, onReorderSlide, onDuplicateSlide, onAppend, onSaveDirty, onReturnStudio }) {
+function PptLightbox({ project, selected, busy, imagePending, dirty, dataDirty, onOpenSlide, onMoveSlide, onReorderSlide, onDuplicateSlide, canDeleteSlide, onDeleteSlide, onAppend, onSaveDirty, onReturnStudio }) {
   const lightboxId = React.useId();
   const [archetype, setArchetype] = React.useState('cards');
   const [dragIdx, setDragIdx] = React.useState(-1);
@@ -534,7 +534,7 @@ function PptLightbox({ project, selected, busy, imagePending, dirty, dataDirty, 
     'aria-label': pptText('实体胶片灯箱总览', 'Physical Slide Lightbox'),
   },
     dirty ? h('div', { className: 'ppt-lightbox-dirty-bar', role: 'status' },
-      h('span', null, pptText('当前有未保存的单页修改，调序、复制和新增页面已暂时锁定。', 'You have unsaved slide edits. Reordering, duplicating, and inserting slides are paused until saved.')),
+      h('span', null, pptText('有未保存的单页修改。保存后可调整页面顺序、复制、新增或删除页面。', 'Save your slide edits to reorder, duplicate, add, or delete slides.')),
       h('div', { className: 'w-toolbar' },
         onSaveDirty ? h(W.Button, { size: 'sm', variant: 'primary', icon: 'check', disabled: busy || imagePending || dataDirty, onClick: onSaveDirty }, pptText('立即保存', 'Save now')) : null,
         onReturnStudio ? h(W.Button, { size: 'sm', variant: 'ghost', disabled: busy, onClick: onReturnStudio }, pptText('返回单页精修', 'Return to Slide Studio')) : null)) : null,
@@ -623,7 +623,14 @@ function PptLightbox({ project, selected, busy, imagePending, dirty, dataDirty, 
                 title: t('复制本页'),
                 'aria-label': t('复制本页') + ' ' + (index + 1),
                 onClick: () => onDuplicateSlide(row.id),
-              }, pptText('复制', 'Dup'))),
+              }, pptText('复制', 'Dup')),
+              h('button', {
+                type: 'button', className: 'ppt-lightbox-mini-btn',
+                'aria-label': pptText('删除第 ' + (index + 1) + ' 页', 'Delete slide ' + (index + 1)),
+                title: project.slides.length === 1 ? pptText('至少保留一页', 'Keep at least one slide') : t('删除本页'),
+                disabled: !canDeleteSlide,
+                onClick: () => onDeleteSlide(row.id),
+              }, h(W.Icon, { name: 'trash', size: 14 }))),
             h('button', {
               type: 'button',
               className: 'ppt-lightbox-focus-btn',
@@ -894,8 +901,8 @@ const PPT_WORKBENCH_CSS = `
 .ppt-workbench .ppt-film-text{margin:0;font-size:10px;line-height:1.35;color:var(--w-muted);display:-webkit-box;-webkit-line-clamp:3;-webkit-box-orient:vertical;overflow:hidden}
 .ppt-workbench .ppt-film-formula{font-size:9.5px;padding:3px 6px;border-radius:4px;background:var(--w-bg);border:0.5px solid var(--w-border);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .ppt-workbench .ppt-film-takeaway{flex:none;margin-top:auto;font-size:9px;font-weight:600;line-height:1.35;color:var(--w-text);padding:2px 5px;border-radius:4px;background:color-mix(in oklab,var(--w-accent) 10%,var(--w-bg));overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-.ppt-workbench .ppt-lightbox-mount-bottom{display:flex;align-items:center;justify-content:space-between;gap:6px}
-.ppt-workbench .ppt-lightbox-move-group{display:inline-flex;align-items:center;gap:4px}
+.ppt-workbench .ppt-lightbox-mount-bottom{display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:6px}
+.ppt-workbench .ppt-lightbox-move-group{display:inline-flex;align-items:center;flex-wrap:wrap;gap:4px}
 .ppt-workbench .ppt-lightbox-mini-btn{padding:2px 7px!important;font-size:11px!important;min-height:24px;border-radius:6px!important}
 .ppt-workbench .ppt-lightbox-focus-btn{padding:2px 9px!important;font-size:11px!important;font-weight:650;min-height:24px;border-radius:6px!important;background:var(--w-selected)!important;border-color:var(--w-accent)!important;color:var(--w-accent)!important}
 .ppt-workbench .ppt-lightbox-add-card{border-style:dashed;background:color-mix(in oklab,var(--w-canvas) 82%,transparent)}

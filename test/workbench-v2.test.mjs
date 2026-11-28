@@ -451,6 +451,7 @@ test('UI v3 primitives in dsh-ppt: 48px header, sliding tabs, resizable rail & i
     quality: { warningCount: 0, errorCount: 0, issues: [] },
   }
   let loaded2
+  const structureRequests = []
   env.window.__ModuleLoader__.load = entry => { loaded2 = entry }
   runInNewContext(BUNDLE, {
     window: env.window,
@@ -462,6 +463,13 @@ test('UI v3 primitives in dsh-ppt: 48px header, sliding tabs, resizable rail & i
       const body = init?.body ? JSON.parse(init.body) : {}
       if (body.operation === 'open') {
         return { ok: true, status: 200, json: async () => ({ ok: true, project: sampleDeck }) }
+      }
+      if (body.operation === 'remove' || body.operation === 'undo') {
+        structureRequests.push(body)
+        const project = body.operation === 'remove'
+          ? { ...sampleDeck, revision: 4, slides: [sampleDeck.slides[0]], slideCount: 1, undoAvailable: true }
+          : { ...sampleDeck, revision: 5 }
+        return { ok: true, status: 200, json: async () => ({ ok: true, project, selected: 's1' }) }
       }
       return { ok: true, status: 200, json: async () => ({ ok: true, projects: [sampleDeck] }) }
     },
@@ -506,7 +514,28 @@ test('UI v3 primitives in dsh-ppt: 48px header, sliding tabs, resizable rail & i
   const lightboxSlides = env.findAll(lightboxTree, n => n.props?.['data-lightbox-slide'])
   assert.equal(lightboxSlides.length, 2, 'lightbox renders a 16:9 transparency card for each slide')
   assert.ok(env.findAll(lightboxTree, n => n.props?.className?.includes('ppt-lightbox-add-card')).length === 1, 'lightbox renders add-slide transparency card')
-  lightboxSlides[1].props.onClick()
+  const currentView = () => env.render(main.component, { workbench: true, locale: { getSnapshot: () => ({ active: 'zh' }) } })
+  const byLabel = (tree, label) => env.findAll(tree, n => n.type === 'button' && n.props['aria-label'] === label)[0]
+  byLabel(lightboxTree, '删除第 2 页').props.onClick()
+  let dialog = env.findAll(currentView(), n => n.props?.role === 'dialog')[0]
+  assert.ok(env.findAll(dialog, n => n.type === 'p' && n.children.join('').includes('第 2 页「核心指标」')).length)
+  byLabel(dialog, '取消').props.onClick()
+  assert.equal(env.findAll(currentView(), n => n.props?.role === 'dialog').length, 0)
+  assert.deepEqual(structureRequests, [])
+  byLabel(currentView(), '删除第 2 页').props.onClick()
+  dialog = env.findAll(currentView(), n => n.props?.role === 'dialog')[0]
+  const confirm = env.findAll(dialog, n => n.type === 'button' && n.children.flat(Infinity).includes('确认删除本页'))[0]
+  await confirm.props.onClick()
+  assert.equal(structureRequests[0].slide, 's2')
+  assert.equal(structureRequests[0].expectedRevision, 3)
+  const remaining = currentView()
+  assert.equal(env.findAll(remaining, n => n.props?.['data-lightbox-slide']).length, 1)
+  assert.equal(byLabel(remaining, '删除第 1 页').props.disabled, true)
+  await byLabel(remaining, '撤销上次修改').props.onClick()
+  assert.equal(structureRequests[1].operation, 'undo')
+  const restored = env.findAll(currentView(), n => n.props?.['data-lightbox-slide'])
+  assert.deepEqual(restored.map(n => n.props['data-lightbox-slide']), ['s1', 's2'])
+  restored[1].props.onClick()
   const editorTree = env.render(main.component, { workbench: true, locale: { getSnapshot: () => ({ active: 'zh' }) } })
   assert.equal(env.findAll(editorTree, n => n.props?.role === 'separator').length, 2, '单页精修 renders 2 DshSplitResizer separators for rail & inspector')
   assert.ok(env.findAll(editorTree, n => n.props?.className?.includes('dsh-pixel-cursor')).length >= 2, 'slide rail renders 8-bit cursor markers')
