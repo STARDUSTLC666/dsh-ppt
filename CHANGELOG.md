@@ -1,5 +1,10 @@
 # 更新记录
 
+## 1.1.3 (2026-11-29)
+
+- 修复灯箱总览中删除图标偏高的问题，使删除、移动和复制按钮保持等高，图标垂直居中。
+- Center the delete icon and align its button with the move and duplicate controls in the slide overview.
+
 ## 1.1.2 (2026-11-28)
 
 - 可直接从灯箱总览删除指定幻灯片，确认框显示页码和标题。支持在总览撤销，保留最后一页。
