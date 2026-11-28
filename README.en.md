@@ -115,6 +115,8 @@ For the web profile, replace `desktop` with `web` and restart DSH. Requires DSH 
 
 ## Start using it
 
+In a DeepSeek Harness conversation, ask “Convert `slides.tex` to editable PowerPoint using its original Beamer frames” or “Turn `paper/main.tex` into a five-slide lab meeting talk focused on the methods and results.” DeepSeek can inspect the source with `ppt_from_office`, select and reorder pages, rewrite points, and use referenced chapters and PNG/JPEG files from the same project. Common equations and simple tables export as native PowerPoint objects. Overlays are combined into static content. The tool reports missing images, custom commands and code drawings. Generated decks open in the existing presentation workbench.
+
 1. **Draft in seconds**: Open **Presentations** in the sidebar (click `? Guide` for a 4-step tour), launch the Flagship Demo, pick from 20 blueprints, drop Office/legacy `.pptx` files, or hand docs and Mermaid diagrams to chat.
 2. **Slide Lightbox → Slide Studio**: Open in the 16:9 **Lightbox** (drag or `←/→` to reorder, duplicate, or insert); click any frame for **Slide Studio**, double-click to edit inline, switch across 41 layouts, and press `Ctrl/⌘+S` to sync HTML & PPTX.
 3. **Apply company templates & modernize**: Upload a corporate `.pptx` in **New presentation** or **Style Studio** and enable **Corporate Template Master** to export native editable `slideMaster` slides and lock it into `.dsh-ppt/brand-kit.json`; also refurbish legacy `.pptx` files or round-trip PowerPoint/WPS edits with undo history.
