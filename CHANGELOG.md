@@ -1,5 +1,10 @@
 # 更新记录
 
+## 1.1.2 (2026-11-28)
+
+- 可直接从灯箱总览删除指定幻灯片，确认框显示页码和标题。支持在总览撤销，保留最后一页。
+- Delete a slide directly from its overview card. The confirmation shows the page number and title. Undo is available in the overview, and at least one slide is retained.
+
 ## 1.1.1 (2026-11-28)
 
 - 更新详情页现在会保留较新检查的结果，慢轮询返回时不再把版本或任务状态退回旧值。
