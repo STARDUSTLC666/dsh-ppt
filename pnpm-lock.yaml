@@ -18,8 +18,8 @@ importers:
         specifier: 0.21.0
         version: 0.21.0
       '@stardustlc/dsh-updates':
-        specifier: 0.2.10
-        version: 0.2.10
+        specifier: 0.2.11
+        version: 0.2.11
       csv-parse:
         specifier: 6.1.0
         version: 6.1.0
@@ -152,8 +152,8 @@ packages:
     resolution: {integrity: sha512-m3E+DUw4KmnK1IMh87huvm84DUISjS4nxRZsGq4mJvVoqHmkqloZcZcxbFncwC8eLfpyHyHGk5x8OjN0LXcmLA==}
     engines: {node: '>=22.18.0'}
 
-  '@stardustlc/dsh-updates@0.2.10':
-    resolution: {integrity: sha512-QYawMZtyzggVo5D8/Bpl3tAj4wlJhlLdJPWR6SyD81PsRIXYRMhxbqcmUcF1fBf5J4mjmHYFjW982xxRkSZR0A==}
+  '@stardustlc/dsh-updates@0.2.11':
+    resolution: {integrity: sha512-H2AJ3dxmnHimHHck2TpYjFEBbY9D2LlYpmVaxcxk6+goNBgAMOUY5wj6G7v/U1Z+/c7cHkVIpLFDGvnWfJNE0w==}
     engines: {node: ^22.19.0 || >=24.0.0}
 
   '@swc/helpers@0.5.23':
@@ -329,7 +329,7 @@ snapshots:
     dependencies:
       fflate: 0.8.3
 
-  '@stardustlc/dsh-updates@0.2.10':
+  '@stardustlc/dsh-updates@0.2.11':
     dependencies:
       acorn: 8.15.0
       proper-lockfile: 4.1.2

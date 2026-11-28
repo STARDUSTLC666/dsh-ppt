@@ -1,5 +1,10 @@
 # 更新记录
 
+## 1.1.1 (2026-11-28)
+
+- 更新详情页现在会保留较新检查的结果，慢轮询返回时不再把版本或任务状态退回旧值。
+- Keep newer update-check results and job status when an older background request finishes later.
+
 ## 1.1.0 (2026-11-27)
 
 - **1:1 公司固定模板原生母版模式（`deck-template-master.mjs`，显式开启、默认关闭零冲突）**：
