@@ -903,7 +903,7 @@ const PPT_WORKBENCH_CSS = `
 .ppt-workbench .ppt-film-takeaway{flex:none;margin-top:auto;font-size:9px;font-weight:600;line-height:1.35;color:var(--w-text);padding:2px 5px;border-radius:4px;background:color-mix(in oklab,var(--w-accent) 10%,var(--w-bg));overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .ppt-workbench .ppt-lightbox-mount-bottom{display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:6px}
 .ppt-workbench .ppt-lightbox-move-group{display:inline-flex;align-items:center;flex-wrap:wrap;gap:4px}
-.ppt-workbench .ppt-lightbox-mini-btn{padding:2px 7px!important;font-size:11px!important;min-height:24px;border-radius:6px!important}
+.ppt-workbench .ppt-lightbox-mini-btn{display:inline-flex;align-items:center;justify-content:center;padding:2px 7px!important;font-size:11px!important;min-height:24px;border-radius:6px!important}
 .ppt-workbench .ppt-lightbox-focus-btn{padding:2px 9px!important;font-size:11px!important;font-weight:650;min-height:24px;border-radius:6px!important;background:var(--w-selected)!important;border-color:var(--w-accent)!important;color:var(--w-accent)!important}
 .ppt-workbench .ppt-lightbox-add-card{border-style:dashed;background:color-mix(in oklab,var(--w-canvas) 82%,transparent)}
 .ppt-workbench .ppt-lightbox-add-body{flex:1;display:flex;flex-direction:column;justify-content:center;gap:8px;padding:6px 2px}
