@@ -1,5 +1,11 @@
 # 更新记录
 
+## 1.1.4 (2026-11-29)
+
+- 在 DeepSeek Harness 对话中可用现有的 `ppt_from_office` 转换 LaTeX。Beamer 保留原稿分页，论文可先按章节检查，再按要求选页、调整顺序和要点。生成可编辑的 PowerPoint、HTML 和工程文件。
+- 支持引用的 TeX 分章、PNG/JPEG 配图、简单表格和常用公式；导入结果会列出缺失文件、静态合并的动画及未还原的绘图。
+- Convert Beamer slides and LaTeX papers through the existing Harness conversation tool. Inspect and arrange a paper or preserve the original Beamer frames, with editable equations and tables, referenced sources and images, and source-specific import notices.
+
 ## 1.1.3 (2026-11-29)
 
 - 修复灯箱总览中删除图标偏高的问题，使删除、移动和复制按钮保持等高，图标垂直居中。
