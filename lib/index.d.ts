@@ -1,17 +1,24 @@
+import { type PptSessionProjections } from './activation.js';
 import { type SkillsService } from './skill.js';
 import type { PptConfig } from './types.js';
 import { type ToolDefinition } from './tools.js';
 export type { ToolDefinition } from './tools.js';
 export type { PptExecution } from './execution.js';
-/** cordis 服务注入：apply 里要使用 ctx.tools 与 ctx.skills。 */
 export declare const inject: string[];
 export declare const name = "dsh-ppt";
 export type Config = PptConfig;
 export interface PptPluginContext {
     tools: {
-        register(definition: ToolDefinition): () => void;
+        register(definition: ToolDefinition, options: {
+            when: (context: {
+                agent: {
+                    session: object;
+                };
+            }) => Promise<boolean>;
+        }): () => void;
     };
     skills: SkillsService;
+    sessionProjections?: PptSessionProjections;
     logger?: {
         warn?(message: string): void;
     };

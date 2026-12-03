@@ -115,6 +115,10 @@ For the web profile, replace `desktop` with `web` and restart DSH. Requires DSH 
 
 ## Start using it
 
+Ask “Turn this weekly report into a five-slide presentation.” No preset or slash command is required. Ordinary chats see only a short skill description; loading the skill opens all 13 PPT tools for that chat, including follow-up edits. New chats start independently. The workbench and CLI remain available directly.
+
+If a script calls `ppt_create` or another `ppt_*` tool in a fresh chat, call `skill` with `name: dsh-ppt` first. Once it succeeds, call the PPT tool on the next step.
+
 In a DeepSeek Harness conversation, ask “Convert `slides.tex` to editable PowerPoint using its original Beamer frames” or “Turn `paper/main.tex` into a five-slide lab meeting talk focused on the methods and results.” DeepSeek can inspect the source with `ppt_from_office`, select and reorder pages, rewrite points, and use referenced chapters and PNG/JPEG files from the same project. Common equations and simple tables export as native PowerPoint objects. Overlays are combined into static content. The tool reports missing images, custom commands and code drawings. Generated decks open in the existing presentation workbench.
 
 1. **Draft in seconds**: Open **Presentations** in the sidebar (click `? Guide` for a 4-step tour), launch the Flagship Demo, pick from 20 blueprints, drop Office/legacy `.pptx` files, or hand docs and Mermaid diagrams to chat.

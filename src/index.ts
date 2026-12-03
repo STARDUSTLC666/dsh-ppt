@@ -17,6 +17,7 @@ import { registerUpdates } from '@stardustlc/dsh-updates'
  * @module dsh-ppt
  */
 import { resolvePptConfig } from './config.js'
+import { pptActivation, type PptSessionProjections } from './activation.js'
 import { registerPptSkill, type SkillsService } from './skill.js'
 import type { PptConfig } from './types.js'
 import { buildPptTools, type ToolDefinition } from './tools.js'
@@ -26,14 +27,14 @@ import { nativeVisualModel } from './visual-model.js'
 export type { ToolDefinition } from './tools.js'
 export type { PptExecution } from './execution.js'
 
-/** cordis 服务注入：apply 里要使用 ctx.tools 与 ctx.skills。 */
 export const inject = ['tools', 'skills']
 export const name = 'dsh-ppt'
 export type Config = PptConfig
 
 export interface PptPluginContext {
-  tools: { register(definition: ToolDefinition): () => void }
+  tools: { register(definition: ToolDefinition, options: { when: (context: { agent: { session: object } }) => Promise<boolean> }): () => void }
   skills: SkillsService
+  sessionProjections?: PptSessionProjections
   logger?: { warn?(message: string): void }
   effect?(fn: () => () => void): unknown
   on?(event: string, listener: () => void): () => void
@@ -67,13 +68,28 @@ export function apply(ctx: PptPluginContext, config: Config = {}): void {
     warn('[dsh-ppt] 技能加载失败：' + (error instanceof Error ? error.message : String(error)))
   }
 
-  for (const definition of buildPptTools(resolved)) {
+  const definitions = buildPptTools(resolved)
+  const projection = pptActivation(new Set(definitions.map(tool => tool.name)))
+  let activation: ReturnType<PptSessionProjections['register']> | undefined
+  if (ctx.inject) {
+    // A workbench-only host need not mount the Agent session services.
+    ctx.inject(['sessionProjections'], scope => {
+      const ready = (scope.sessionProjections as PptSessionProjections).register(projection)
+      activation = ready
+      scope.effect?.(() => () => { if (activation === ready) activation = undefined })
+      return ready.then(() => {})
+    })
+  } else {
+    activation = ctx.sessionProjections?.register(projection)
+  }
+  const when = async ({ agent }: { agent: { session: object } }): Promise<boolean> => (await activation)?.stateOf(agent.session).active === true
+  for (const definition of definitions) {
     const execute = definition.execute
     disposers.push(ctx.tools.register({ ...definition, async execute(args, exec) {
       const result = await execute(args, exec)
       try { await workbench?.remember(result, args, exec) } catch (error) { warn('[dsh-ppt] 项目索引未更新：' + (error instanceof Error ? error.message : String(error))) }
       return result
-    } }))
+    } }, { when }))
   }
 
   let cleaned = false

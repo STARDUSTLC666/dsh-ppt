@@ -1,5 +1,11 @@
 # 更新记录
 
+## 1.1.5 (2026-12-03)
+
+- 普通聊天只显示 `dsh-ppt` 的简短介绍，不加载 PPT 工具定义。要做演示文稿时直接说需求即可；加载技能后，该会话可使用全部 13 个 PPT 工具。交付后仍可在原聊天续改，新开的空白聊天不会继承工具。
+- 如果自动化脚本原来在新聊天中直接调用 `ppt_create` 等工具，请先成功调用 `skill`（`name: dsh-ppt`），再在下一步调用 `ppt_*`。工作台和 CLI 的用法不变。
+- Ordinary chats no longer load the PPT tool definitions. Loading the `dsh-ppt` skill enables all 13 tools for that chat and its follow-up edits. Scripts that call `ppt_*` in a fresh chat must load the skill first and call the tool on the next step. The workbench and CLI are unchanged.
+
 ## 1.1.4 (2026-11-29)
 
 - 在 DeepSeek Harness 对话中可用现有的 `ppt_from_office` 转换 LaTeX。Beamer 保留原稿分页，论文可先按章节检查，再按要求选页、调整顺序和要点。生成可编辑的 PowerPoint、HTML 和工程文件。
