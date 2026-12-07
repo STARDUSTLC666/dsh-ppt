@@ -24,7 +24,7 @@ const RECENT_PROJECT_LIMIT = 100
 const UPLOAD_ONLY_ERR = '图片必须从面板上传，不能读取其他本地文件'
 const BRAND_ERR = '品牌设置无效：请检查 #RRGGBB 颜色、安全字体名称、页脚长度或面板上传的 PNG/JPEG Logo'
 const PPTX_UPLOAD_ERR = '请选择有效的参考 PPTX 文件（24 MiB 以内）'
-const OFFICE_UPLOAD_ERR = '请选择 24 MiB 以内的 .xlsx、.csv、.tsv、.docx 或 .pdf 文件'
+const OFFICE_UPLOAD_ERR = '请选择 24 MiB 以内的 .xlsx、.csv、.tsv、.docx、.pdf 或 .html 文件'
 const TM_MODE_ERR = '企业模板母版模式仅支持 native-master / overlay'
 const CHROME_ERR = '母版骨架名称无效 / Invalid chrome skeleton style'
 
@@ -882,12 +882,13 @@ export class PptWorkbench {
   }
 
   private officeBytes(raw: unknown, fileName: unknown): { bytes: Uint8Array; ext: string } {
-    const match = /\.(xlsx|csv|tsv|docx|pdf)$/i.exec(typeof fileName === 'string' ? fileName.trim() : '')
+    const match = /\.(xlsx|csv|tsv|docx|pdf|html|htm)$/i.exec(typeof fileName === 'string' ? fileName.trim() : '')
     if (!match) throw new Error(OFFICE_UPLOAD_ERR)
     const ext = '.' + match[1].toLowerCase(), bytes = decodeBase64Upload(raw, 4, OFFICE_UPLOAD_ERR)
     if (!bytes.byteLength || bytes.byteLength > ABSORB_PPTX_LIMIT) throw new Error(OFFICE_UPLOAD_ERR)
     if ((ext === '.xlsx' || ext === '.docx') && (bytes.byteLength < 100 || bytes[0] !== 0x50 || bytes[1] !== 0x4b)) throw new Error(OFFICE_UPLOAD_ERR)
     if (ext === '.pdf' && !bytes.subarray(0, Math.min(1024, bytes.byteLength)).toString('latin1').includes('%PDF-')) throw new Error('请选择有效的 PDF 文件')
+    if ((ext === '.html' || ext === '.htm') && bytes.includes(0)) throw new Error('请选择有效的 HTML 文件')
     return { bytes: new Uint8Array(bytes), ext }
   }
 

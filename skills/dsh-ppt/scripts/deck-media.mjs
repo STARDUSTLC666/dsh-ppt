@@ -451,9 +451,41 @@ export function renderChartSvg(chart, theme) {
       const barSeries = chart.series.filter((s, si) => kind === 'combo' ? ((s.chartKind || (si === 0 ? 'column' : 'line')) === 'column' || s.chartKind === 'bar') : (kind === 'column' || kind === 'bar'))
       const lineSeries = chart.series.filter((s, si) => kind === 'combo' ? ['line', 'area'].includes(s.chartKind || (si === 0 ? 'column' : 'line')) : (kind === 'line' || kind === 'area'))
       const secSeries = chart.series.filter((s) => s.secondaryAxis), secVals = secSeries.flatMap((s) => s.values)
-      const secNb = secVals.length ? niceBounds(Math.min(0, ...secVals), Math.max(0, ...secVals)) : { min: 0, span: 1, ticks: [0, 0.25, 0.5, 0.75, 1] }
+      const secNb = (() => {
+        if (!secVals.length) return { min: 0, max: 1, span: 1, ticks: [0, 0.25, 0.5, 0.75, 1] }
+        const sMin = Math.min(...secVals), sMax = Math.max(...secVals), sRng = sMax - sMin
+        if (kind === 'combo' && sMin > 0 && sRng > 0 && sMin >= sMax * 0.5) {
+          const lo = Math.max(0, sMin - sRng * 1.15), hi = sMax + sRng * 0.35
+          const raw = (hi - lo) / 4, pow = 10 ** Math.floor(Math.log10(raw || 1)), r = raw / pow
+          const step = (r <= 1 ? 1 : r <= 2 ? 2 : r <= 2.5 ? 2.5 : r <= 5 ? 5 : 10) * pow
+          const bMin = Math.floor(lo / step) * step, bMax = Math.ceil(hi / step) * step
+          const cnt = Math.max(1, Math.round((bMax - bMin) / step))
+          return { min: bMin, max: bMax, span: bMax - bMin || 1, ticks: Array.from({ length: cnt + 1 }, (_, k) => Number((bMin + k * step).toFixed(8))) }
+        }
+        return niceBounds(Math.min(0, sMin), Math.max(0, sMax))
+      })()
       const ySec = (v) => bottom - ((v - secNb.min) / secNb.span) * (bottom - top)
       if (secSeries.length) for (const sv of secNb.ticks) shapes += text(right + 10, ySec(sv) + 5, fmtNum(sv), 'start', colors[chart.series.indexOf(secSeries[0]) % colors.length], 13)
+
+      const comboPointPlan = (kind === 'combo' && barSeries.length && lineSeries.length) ? chart.categories.map((_, i) => {
+        const bv = barSeries[0].values[i] ?? 0, lv = lineSeries[0].values[i] ?? 0
+        const bf = (bv - min) / span, lScale = lineSeries[0].secondaryAxis ? secNb : { min, span }
+        const lf = (lv - lScale.min) / (lScale.span || 1)
+        const bY = (p) => (p === 'inEnd' ? bf - 0.065 : p === 'inBase' ? Math.min(0.085, bf * 0.45) : p === 'ctr' ? bf * 0.5 : bv >= 0 ? bf + 0.07 : bf - 0.07)
+        const lY = (p) => (p === 't' ? lf + 0.095 : lf - 0.095)
+        const bDef = bv >= 0 && bf >= 0.16 ? 'inEnd' : 'outEnd'
+        const cands = [[bDef, 't'], [bDef, 'b'], ...(bv >= 0 && bf >= 0.14 ? [['inBase', 't'], ['inBase', 'b'], ['ctr', 't'], ['ctr', 'b']] : [['outEnd', 't'], ['outEnd', 'b']])]
+        let best = { barPos: bDef, linePos: 't', score: -1e9 }
+        for (const [bp, lp] of cands) {
+          const byf = bY(bp), lyf = lY(lp)
+          const sep = Math.abs(lyf - byf), dotSep = Math.abs(lf - byf), inPlot = lyf >= 0.05 && lyf <= 0.96, edgeClear = !(bv >= 0 && Math.abs(bf - lyf) < 0.045)
+          if (inPlot && sep >= 0.16 && dotSep >= 0.115 && edgeClear) { best = { barPos: bp, linePos: lp, lyf }; break }
+          const sc = Math.min(sep, dotSep * 1.25) + (inPlot ? 0.5 : -0.5) + (edgeClear ? 0.05 : -0.05)
+          if (sc > best.score) best = { barPos: bp, linePos: lp, lyf, score: sc }
+        }
+        const lyf = lY(best.linePos)
+        return { barPos: best.barPos, linePos: best.linePos, lineInsideBar: bv >= 0 && lyf >= -0.02 && lyf <= bf + 0.05 }
+      }) : null
 
       barSeries.forEach((series, bIdx) => {
         const origIdx = chart.series.indexOf(series)
@@ -468,9 +500,9 @@ export function renderChartSvg(chart, theme) {
             const g = (right - left) / n, w = (g * 0.62) / Math.max(1, barSeries.length), bx = left + i * g + g * 0.19 + bIdx * w, by = Math.min(mapY(0), mapY(v)), bh = Math.abs(mapY(v) - mapY(0))
             shapes += rect(bx, by, Math.max(3, w - 3), bh, col, 3)
             if (showDirectValues && barSeries.length <= 2) {
-              if (kind === 'combo' && bh >= 24 && v >= 0) {
-                const secYAtI = lineSeries[0] ? (lineSeries[0].secondaryAxis ? ySec : y)(lineSeries[0].values[i]) : -999
-                const safeY = Math.abs(secYAtI - (by + 18)) < 28 && bh >= 48 ? by + bh - 12 : by + 18
+              const planPos = comboPointPlan && bIdx === 0 ? comboPointPlan[i].barPos : null
+              if (kind === 'combo' && planPos && planPos !== 'outEnd' && bh >= 24 && v >= 0) {
+                const safeY = planPos === 'inBase' ? by + bh - 10 : planPos === 'ctr' ? by + bh / 2 + 5 : by + 18
                 const h6 = String(col || '#0057B8').replace('#', '')
                 const lum = h6.length === 6 ? (0.2126 * ((parseInt(h6.slice(0, 2), 16) / 255) ** 2.2) + 0.7152 * ((parseInt(h6.slice(2, 4), 16) / 255) ** 2.2) + 0.0722 * ((parseInt(h6.slice(4, 6), 16) / 255) ** 2.2)) : 0
                 shapes += text(bx + (w - 3) / 2, safeY, fmtNum(v), 'middle', lum > 0.22 ? '#0F172A' : '#FFFFFF', 13, 700)
@@ -481,7 +513,7 @@ export function renderChartSvg(chart, theme) {
           }
         })
       })
-      lineSeries.forEach((series) => {
+      lineSeries.forEach((series, lIdx) => {
         const col = colors[chart.series.indexOf(series) % colors.length], mapY = series.secondaryAxis ? ySec : y
         const pts = series.values.map((v, i) => [left + (i + 0.5) * (right - left) / n, mapY(v)])
         if ((kind === 'area' || series.chartKind === 'area') && pts.length >= 2) {
@@ -490,7 +522,17 @@ export function renderChartSvg(chart, theme) {
         shapes += `<polyline points="${pts.map((p) => `${p[0].toFixed(1)},${p[1].toFixed(1)}`).join(' ')}" fill="none" stroke="${col}" stroke-width="3.5" stroke-linecap="round" stroke-linejoin="round"/>`
         pts.forEach(([px, py], i) => {
           shapes += `<circle cx="${px.toFixed(1)}" cy="${py.toFixed(1)}" r="5" fill="${col}" stroke="${bg}" stroke-width="2"/>`
-          if (showDirectValues && lineSeries.length === 1 && (barSeries.length === 0 || kind === 'combo')) shapes += text(px, py - 12, fmtNum(series.values[i]), 'middle', kind === 'combo' ? col : fg, 14, 700)
+          if (showDirectValues && lineSeries.length === 1 && (barSeries.length === 0 || kind === 'combo')) {
+            const ptPlan = comboPointPlan && lIdx === 0 ? comboPointPlan[i] : null
+            const below = ptPlan?.linePos === 'b'
+            const ly = below ? Math.min(bottom - 6, py + 21) : Math.max(top + 14, py - 12)
+            const txt = fmtNum(series.values[i])
+            if (ptPlan?.lineInsideBar) {
+              const pw = Math.max(36, txt.length * 9.5 + 12)
+              shapes += `<rect x="${(px - pw / 2).toFixed(1)}" y="${(ly - 14).toFixed(1)}" width="${pw.toFixed(1)}" height="19" rx="4" fill="${bg}" fill-opacity="0.94"/>`
+            }
+            shapes += text(px, ly, txt, 'middle', kind === 'combo' ? col : fg, 14, 700)
+          }
         })
       })
     }
@@ -669,6 +711,51 @@ export function renderMediaHtml(slide, manifest, theme) {
   return `<div class="media-canvas${variant === 'full-bleed' ? ' is-bleed' : ''}">${body}</div>`
 }
 
+export function computeComboLabelPlan(chart) {
+  if (!chart || chart.kind !== 'combo' || !Array.isArray(chart.series) || !chart.series.length) return null
+  const barSeries = chart.series.filter((s, si) => ((s.chartKind || (si === 0 ? 'column' : 'line')) === 'column' || s.chartKind === 'bar'))
+  const lineSeries = chart.series.filter((s, si) => ['line', 'area'].includes(s.chartKind || (si === 0 ? 'column' : 'line')))
+  const priSeries = chart.series.filter((s) => !s.secondaryAxis)
+  const priVals = (priSeries.length ? priSeries : chart.series).flatMap((s) => s.values)
+  const priScale = niceAxisScale(Math.min(0, ...priVals), Math.max(0, ...priVals), 4)
+  const secSeries = chart.series.filter((s) => s.secondaryAxis)
+  const secVals = secSeries.flatMap((s) => s.values)
+  const secScale = (() => {
+    if (!secVals.length) return null
+    const sMin = Math.min(...secVals), sMax = Math.max(...secVals), sRng = sMax - sMin
+    if (sMin > 0 && sRng > 0 && sMin >= sMax * 0.5) {
+      const lo = Math.max(0, sMin - sRng * 1.15), hi = sMax + sRng * 0.35
+      const raw = (hi - lo) / 4, pow = 10 ** Math.floor(Math.log10(raw || 1)), r = raw / pow
+      const step = (r <= 1 ? 1 : r <= 2 ? 2 : r <= 2.5 ? 2.5 : r <= 5 ? 5 : 10) * pow
+      const min = Math.floor(lo / step) * step, max = Math.ceil(hi / step) * step
+      return { min, max, span: max - min || 1, step }
+    }
+    return niceAxisScale(Math.min(0, sMin), Math.max(0, sMax), 4)
+  })()
+  const n = chart.categories?.length || 0
+  if (!barSeries.length || !lineSeries.length || !n) return { priScale, secScale, points: [] }
+  const b0 = barSeries[0], l0 = lineSeries[0], lScale = l0.secondaryAxis && secScale ? secScale : priScale
+  const points = Array.from({ length: n }, (_, i) => {
+    const bv = b0.values[i] ?? 0, lv = l0.values[i] ?? 0
+    const bf = (bv - priScale.min) / (priScale.span || 1), lf = (lv - lScale.min) / (lScale.span || 1)
+    const bY = (p) => (p === 'inEnd' ? bf - 0.065 : p === 'inBase' ? Math.min(0.085, bf * 0.45) : p === 'ctr' ? bf * 0.5 : bv >= 0 ? bf + 0.07 : bf - 0.07)
+    const lY = (p) => (p === 't' ? lf + 0.095 : lf - 0.095)
+    const bDef = bv >= 0 && bf >= 0.16 ? 'inEnd' : 'outEnd'
+    const cands = [[bDef, 't'], [bDef, 'b'], ...(bv >= 0 && bf >= 0.14 ? [['inBase', 't'], ['inBase', 'b'], ['ctr', 't'], ['ctr', 'b']] : [['outEnd', 't'], ['outEnd', 'b']])]
+    let best = { barPos: bDef, linePos: 't', score: -1e9 }
+    for (const [bp, lp] of cands) {
+      const byf = bY(bp), lyf = lY(lp)
+      const sep = Math.abs(lyf - byf), dotSep = Math.abs(lf - byf), inPlot = lyf >= 0.05 && lyf <= 0.96, edgeClear = !(bv >= 0 && Math.abs(bf - lyf) < 0.045)
+      if (inPlot && sep >= 0.16 && dotSep >= 0.115 && edgeClear) { best = { barPos: bp, linePos: lp }; break }
+      const sc = Math.min(sep, dotSep * 1.25) + (inPlot ? 0.5 : -0.5) + (edgeClear ? 0.05 : -0.05)
+      if (sc > best.score) best = { barPos: bp, linePos: lp, score: sc }
+    }
+    const byf = bY(best.barPos), lyf = lY(best.linePos)
+    return { index: i, barPos: best.barPos, linePos: best.linePos, barY: byf, lineY: lyf, barFrac: bf, lineFrac: lf, lineInsideBar: bv >= 0 && lyf >= -0.02 && lyf <= bf + 0.05 }
+  })
+  return { priScale, secScale, points }
+}
+
 export function buildOfficeKitChartSpec(chart, theme, visual = {}, font = 'Microsoft YaHei') {
   const colors = chartColors(theme), tokens = theme?.tokens || {}
   const bg = tokens.canvas || theme?.palette?.bg || '#FFFFFF', fg = tokens.inkPrimary || theme?.palette?.fg || '#0F172A'
@@ -711,16 +798,37 @@ export function buildOfficeKitChartSpec(chart, theme, visual = {}, font = 'Micro
   const effHl = chart.highlight !== undefined ? chart.highlight : (chart.spotlight === true ? 'max' : undefined)
   const highlightSet = chart.series.length === 1 && (kind === 'column' || kind === 'bar') ? resolveHighlightSet(chart.series[0].values, effHl) : null
   const hasSecondary = kind === 'combo' && chart.series.some((s) => s.secondaryAxis)
+  const comboPlan = kind === 'combo' ? computeComboLabelPlan(chart) : null
   const valLabelBase = { showValue: true, showCategory: false, showSeriesName: false, showPercent: false }
+  const firstBarIdx = kind === 'combo' ? chart.series.findIndex((s, si) => ((s.chartKind || (si === 0 ? 'column' : 'line')) === 'column' || s.chartKind === 'bar')) : -1
+  const firstLineIdx = kind === 'combo' ? chart.series.findIndex((s, si) => ['line', 'area'].includes(s.chartKind || (si === 0 ? 'column' : 'line'))) : -1
   const seriesSpec = chart.series.map((s, i) => {
     const col = colors[i % colors.length], effKind = kind === 'combo' ? (s.chartKind || (i === 0 ? 'column' : 'line')) : baseKind, isLine = effKind === 'line' || effKind === 'area'
+    const barInk = relativeLuminance(col) > 0.22 ? '#0F172A' : (tokens.inkOnAccent || '#FFFFFF')
+    const lblSize = Math.max(11, sizePt - 2)
+    let pointDataLabels
+    if (kind === 'combo' && showDirectValues && comboPlan?.points?.length) {
+      if (i === firstBarIdx && comboPlan.points.some((pt) => pt.barPos !== 'inEnd')) {
+        pointDataLabels = comboPlan.points.map((pt) => (pt.barPos === 'inEnd' ? null : {
+          ...valLabelBase, position: pt.barPos,
+          textStyle: { font, sizePt: lblSize, bold: true, color: pt.barPos === 'outEnd' ? fg : barInk },
+        }))
+      } else if (i === firstLineIdx && comboPlan.points.some((pt) => pt.linePos !== 't' || pt.lineInsideBar)) {
+        pointDataLabels = comboPlan.points.map((pt) => (pt.linePos === 't' && !pt.lineInsideBar ? null : {
+          ...valLabelBase, position: pt.linePos,
+          ...(pt.lineInsideBar ? { fillColor: bg } : {}),
+          textStyle: { font, sizePt: lblSize, bold: true, color: col },
+        }))
+      }
+    }
     return {
       name: s.name, values: s.values, color: highlightSet ? focalColor : col,
       ...(highlightSet ? { pointColors: s.values.map((_, idx) => (highlightSet.has(idx) ? focalColor : neutralColor)) } : {}),
       ...(kind === 'combo' ? { chartKind: effKind } : {}), ...(s.secondaryAxis ? { secondaryAxis: true } : {}),
       ...(isLine ? { lineWidthEmu: 31750, lineColor: col, markerSymbol: 'circle', markerSizePt: 6, markerColor: col } : {}),
       ...(effKind === 'area' ? { fillOpacity: 0.24 } : {}),
-      ...(kind === 'combo' && showDirectValues ? { dataLabels: { ...valLabelBase, position: isLine ? 't' : 'inEnd', textStyle: { font, sizePt: Math.max(11, sizePt - 2), bold: true, color: isLine ? col : (tokens.inkOnAccent || '#FFFFFF') } } } : {}),
+      ...(kind === 'combo' && showDirectValues ? { dataLabels: { ...valLabelBase, position: isLine ? 't' : 'inEnd', textStyle: { font, sizePt: lblSize, bold: true, color: isLine ? col : barInk } } } : {}),
+      ...(pointDataLabels ? { pointDataLabels } : {}),
     }
   })
   const showLegend = chart.showLegend === true || (chart.showLegend !== false && chart.series.length > 1)
@@ -733,13 +841,13 @@ export function buildOfficeKitChartSpec(chart, theme, visual = {}, font = 'Micro
     valueAxisMinorTickMark: 'none', categoryAxisMinorTickMark: 'none', valueAxisMajorTickMark: 'none', categoryAxisMajorTickMark: 'none',
     valueAxisLineHidden: true, categoryAxisLineColor: axisLine, categoryAxisLineWidthEmu: 12700,
     valueAxisMajorGridlines: true, valueAxisMajorGridlineColor: hairline, valueAxisMajorGridlineWidthEmu: 9525,
-    ...(grouping === 'percentStacked' ? { valueAxis: { min: 0, max: 1, numberFormat: '0%' } } : {}),
+    ...(grouping === 'percentStacked' ? { valueAxis: { min: 0, max: 1, numberFormat: '0%' } } : comboPlan?.priScale ? { valueAxis: { min: comboPlan.priScale.min, max: comboPlan.priScale.max } } : {}),
     ...(baseKind === 'bar' ? { categoryAxisOrientation: 'maxMin', valueAxisCrosses: 'max' } : {}),
     ...(kind !== 'combo' && showDirectValues && grouping === 'clustered' && chart.series.length <= 2
       ? { dataLabels: { ...valLabelBase, position: baseKind === 'bar' || baseKind === 'column' ? (grouping === 'clustered' ? 'outEnd' : 'ctr') : 't', textStyle: { font, sizePt: Math.max(11, sizePt - 2), bold: Boolean(highlightSet), color: fg } } }
       : {}),
     ...(chart.unit ? { valueAxisTitle: chart.unit, valueAxisTitleStyle: axisLabelStyle } : {}),
-    ...(hasSecondary ? { secondaryValueAxis: { labelStyle: axisLabelStyle, majorGridlines: false, majorTickMark: 'none', minorTickMark: 'none' } } : {}),
+    ...(hasSecondary ? { secondaryValueAxis: { ...(comboPlan?.secScale ? { scaling: { min: comboPlan.secScale.min, max: comboPlan.secScale.max } } : {}), labelStyle: axisLabelStyle, majorGridlines: false, majorTickMark: 'none', minorTickMark: 'none' } } : {}),
     legend: { position: showLegend ? 't' : null, textStyle: labelStyle },
   }
 }

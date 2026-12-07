@@ -1,5 +1,19 @@
 # 更新记录
 
+## 1.2.1 (2026-12-07)
+
+- **原生 HTML 直转 PPT（零新增依赖、零 LLM 耗时，工作台与 `ppt_from_office` 全链路打通）**：
+  - 在 `skills/dsh-ppt/scripts/deck-office.mjs` 新增纯 Node 零外部依赖的 `parseHtmlDocument()` 解析器，安全剥离 `<script>` / `<style>` / `<iframe>` 防 XSS，严格阻断外链 SSRF、`..` 路径穿越、符号链接与二进制 NUL 负载；
+  - 自动识别独立 HTML 简报与多 `<section>` 幻灯片结构：提取 Hero 封面、KPI 指标卡片组（原生 `kpi` 页）、HTML `<table>` 数值表（自动进入图表画像生成双轴组合图/柱图/折线图，并支持 `bindDataModel: true` 动态推演）、`<strong>` 结构化支柱卡（`cards`）、`<pre><code>` 代码页、`<blockquote>` 引言页及合法内嵌图片；支持 `inspectOnly: true` 与多源融合打包；
+  - 工作台「导入 Excel / Word / PDF / HTML」按钮与弹窗支持直接拖拽上传 `.html` / `.htm` 一键生成可编辑 PPTX + 离线 HTML；同步修复季度时序数据表被误判为不等宽市场图、以及工作台上传时页脚泄露临时文件名 `.office-<uuid>` 的问题。
+- **双轴组合图标签零碰撞 + 高对比度胶囊（PPTX 与 HTML SVG 双端同构）**：
+  - 在 `skills/dsh-ppt/scripts/deck-media.mjs` 新增 `computeComboLabelPlan()`，锁定双轴确定性缩放区间并逐点解算柱标签（`inEnd` / `inBase` / `ctr` / `outEnd`）与折线标签（`t` / `b`）的垂直安全间距，彻底消除低起点折线标签与柱顶内标签重叠（如首柱折线点落在柱顶下方时的叠加）；当折线标签落入柱体或贴近柱顶边缘时自动添加画布底色胶囊（PPTX 原生 `<c:dLbl><c:spPr><a:solidFill>` + HTML SVG `<rect>`），保持 `renderChartSvg` 自包含可序列化，601 / 601 全量测试通过。
+- **Native HTML-to-PPT Ingestion (Zero Dependencies, Zero LLM Calls, Full Tool + Workbench Support)**:
+  - Adds `parseHtmlDocument()` in `skills/dsh-ppt/scripts/deck-office.mjs` with XSS/SSRF/path-traversal/symlink/NUL hardening, automatically profiling standalone HTML reports and slide decks into Hero covers, native `kpi` slides, auto-charted numeric `<table>` slides (with `bindDataModel: true` live binding), `cards` pillars, `code`, `quote`, and validated embedded images across `ppt_from_office`, `inspectOnly`, multi-source packs, and Workbench drag-and-drop upload (`.html`/`.htm`).
+  - Prevents quarterly time-series tables from being misclassified as Marimekko charts (recognizing `%`-suffixed headers for primary-volume + secondary-rate combo pairing) and stops `.office-<uuid>` temp filenames from leaking into slide source footers.
+- **Collision-Free Dual-Axis Combo Chart Labels & Contrast Pills (PPTX + HTML SVG Parity)**:
+  - Adds `computeComboLabelPlan()` in `skills/dsh-ppt/scripts/deck-media.mjs` with deterministic primary/secondary axis scaling and per-point collision avoidance (`pointDataLabels` + canvas-matched `fillColor` pill whenever a line label intersects a bar), eliminating bar/line label overlaps while preserving self-contained `renderChartSvg` serialization (601/601 tests pass).
+
 ## 1.2.0 (2026-12-07)
 
 - **核心引擎全链路提速（5x–30x+ 实测加速）**：

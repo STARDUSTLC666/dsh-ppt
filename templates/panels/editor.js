@@ -114,11 +114,11 @@ function PptCreateDialog({ open, busy, initialMode = 'create', error = '', onCle
   const pptxAccept = '.pptx,application/vnd.openxmlformats-officedocument.presentationml.presentation';
   const modeTabs = [
     ['create', pptText('从蓝图 / 大纲新建', 'New from blueprint / notes'), true],
-    ['office', pptText('导入 Excel / Word / PDF', 'Import Excel / Word / PDF'), Boolean(onImportOffice)],
+    ['office', pptText('导入 Excel / Word / PDF / HTML', 'Import Excel / Word / PDF / HTML'), Boolean(onImportOffice)],
     ['import', pptText('导入 PPTX 翻新', 'Import & Modernize .pptx'), Boolean(onImport)],
   ];
   const dialogTitle = dialogMode === 'import' ? pptText('导入 PPTX 翻新', 'Import & Modernize .pptx')
-    : dialogMode === 'office' ? pptText('导入 Excel / Word / PDF 文档', 'Import Excel / CSV / Word / PDF')
+    : dialogMode === 'office' ? pptText('导入 Excel / Word / PDF / HTML 文档', 'Import Excel / CSV / Word / PDF / HTML')
     : pptText('新建演示文稿', 'New presentation');
 
   return h(W.Dialog, { className: 'pptw ppt-dialog', title: dialogTitle, closeLabel: pptText('关闭', 'Close'), busy: disabled, onClose },
@@ -132,11 +132,11 @@ function PptCreateDialog({ open, busy, initialMode = 'create', error = '', onCle
       error ? h(W.Status, { tone: 'error' }, error) : null,
       fileReading ? h(W.Status, null, pptText('正在读取所选文件…', 'Reading selected file…')) : null,
       dialogMode === 'office' ? h(React.Fragment, null,
-        h('p', { className: 'muted' }, pptText('拖拽或上传 .xlsx / .csv / .tsv 数据表、.docx 报告或 .pdf 文档（≤24 MiB），自动识别流向、进度、市场份额与章节结构并生成多页演示文稿。', 'Drop or upload an .xlsx / .csv / .tsv workbook, .docx report, or .pdf document (≤24 MiB) to auto-profile charts, Sankey, Gantt, tables, and narrative slides.')),
+        h('p', { className: 'muted' }, pptText('拖拽或上传 .html 网页简报、.xlsx / .csv / .tsv 数据表、.docx 报告或 .pdf 文档（≤24 MiB），自动识别 KPI、图表、表格与章节结构并生成多页演示文稿。', 'Drop or upload an .html briefing, .xlsx / .csv / .tsv workbook, .docx report, or .pdf document (≤24 MiB) to auto-profile KPIs, charts, tables, and narrative slides.')),
         renderFileBox({
-          suffix: 'office-file', accept: '.xlsx,.csv,.tsv,.docx,.pdf', file: form.officeFile, drop: true,
-          label: pptText('拖拽或选择 .xlsx / .csv / .tsv / .docx / .pdf 文件（≤24 MiB）', 'Drop or choose .xlsx / .csv / .tsv / .docx / .pdf (≤24 MiB)'),
-          onPick: f => pickFile(f, { key: 'officeFile', re: /\.(xlsx|csv|tsv|docx|pdf)$/i, bad: pptText('请选择 24 MiB 以内的 .xlsx、.csv、.tsv、.docx 或 .pdf 文件。', 'Choose an .xlsx, .csv, .tsv, .docx, or .pdf file up to 24 MiB.'), err: pptText('无法读取 Office 文档，请重试。', 'Could not read the Office document.') }),
+          suffix: 'office-file', accept: '.xlsx,.csv,.tsv,.docx,.pdf,.html,.htm', file: form.officeFile, drop: true,
+          label: pptText('拖拽或选择 .html / .xlsx / .csv / .tsv / .docx / .pdf 文件（≤24 MiB）', 'Drop or choose .html / .xlsx / .csv / .tsv / .docx / .pdf (≤24 MiB)'),
+          onPick: f => pickFile(f, { key: 'officeFile', re: /\.(xlsx|csv|tsv|docx|pdf|html|htm)$/i, bad: pptText('请选择 24 MiB 以内的 .html、.xlsx、.csv、.tsv、.docx 或 .pdf 文件。', 'Choose an .html, .xlsx, .csv, .tsv, .docx, or .pdf file up to 24 MiB.'), err: pptText('无法读取文档，请重试。', 'Could not read the document.') }),
           onClear: () => patch('officeFile', null), clearLabel: pptText('移除文件', 'Clear'),
         }),
         h('div', { className: 'ppt-create-grid' },

@@ -945,7 +945,7 @@ window.__ModuleLoader__.load({ id: 'dsh-ppt', factory: require => {
     const openCreated = (operation, payload, doneMsg, busyMsg) => perform(signal => action({ operation, ...payload }, signal), v => { setCreateOpen(false); setActiveTab('content'); setEditorMode('lightbox'); adopt(v.project); refreshList(); setMessage(doneMsg); }, busyMsg);
     const createDeck = payload => openCreated('create', payload, pptText('演示文稿已生成，可直接预览、切换版式或下载 PPTX。', 'Presentation created. Preview, switch archetypes, or download PPTX.'), pptText('正在生成 HTML、可编辑 PPTX 与工程文件…', 'Generating HTML, editable PPTX, and project files…'));
     const createDemo = () => openCreated('create-demo', { lang: languageOf() }, pptText('已加载旗舰全景示例工程！可点击预览文字编辑、切换主题，或导出高管一页纸与 Remotion 视频分镜包。', 'Flagship showcase deck loaded! Edit slides, restyle themes, or export One-Pager & Remotion bundle.'), pptText('正在生成旗舰全景示例工程…', 'Building flagship showcase deck…'));
-    const importOfficeDeck = payload => openCreated('import-office', payload, pptText('已从 Excel / Word / PDF 文档智能生成多页演示文稿，可继续编辑与导出。', 'Generated multi-slide presentation from Office / PDF file. Ready to edit or export.'), pptText('正在剖析 Excel / Word / PDF 文档并智能排布版式…', 'Profiling Excel / Word / PDF document into slides…'));
+    const importOfficeDeck = payload => openCreated('import-office', payload, pptText('已从 HTML / Office / PDF 文档智能生成多页演示文稿，可继续编辑与导出。', 'Generated multi-slide presentation from HTML / Office / PDF file. Ready to edit or export.'), pptText('正在剖析 HTML / Office / PDF 文档并智能排布版式…', 'Profiling HTML / Office / PDF document into slides…'));
     const importDeck = payload => openCreated('import-pptx', payload, pptText('已导入并翻新 PPTX 工程，可直接预览编辑、导出讲义或按 P 开启提词台。', 'Imported and modernized .pptx into an editable project. Preview, edit, or export handout.'), pptText('正在解析外部 PPTX 并翻新工程…', 'Importing and modernizing .pptx…'));
     const syncEditedPptx = payload => !dataDirty && !dirty && perform(signal => action({ operation: 'import-pptx', id: project.id, expectedRevision: project.revision, data: payload.data, modernize: true, preserveSourceTheme: false }, signal), v => { adopt(v.project, selected); refreshList(); setMessage(pptText('已将 Office 修改稿同步回当前工程（支持撤销）。', 'Synced Office-edited .pptx back into this project (undoable).')); }, pptText('正在导入 Office 修改稿并重建工程…', 'Syncing Office-edited .pptx into project…'));
     function handleToolbarSyncFile(event) {
@@ -998,7 +998,7 @@ window.__ModuleLoader__.load({ id: 'dsh-ppt', factory: require => {
         h(W.Button, { icon: 'download', disabled: dlDis, title: dirty || dataDirty ? pptText('先保存当前修改', 'Save changes first') : pptText('下载成品', 'Download output'), onClick: () => setDownloadOpen(true) }, pptText('导出', 'Output')))
         : h(React.Fragment, null,
           h(W.Button, { variant: 'primary', icon: 'plus', 'data-tour': 'ppt-start', disabled: busy, onClick: () => openCreateModal('create') }, pptText('新建演示文稿', 'New presentation')),
-          h(W.Button, { icon: 'file', disabled: busy, onClick: () => openCreateModal('office') }, pptText('导入 Excel / Word / PDF', 'Import Excel / Word / PDF')),
+          h(W.Button, { icon: 'file', disabled: busy, onClick: () => openCreateModal('office') }, pptText('导入 Excel / Word / PDF / HTML', 'Import Excel / Word / PDF / HTML')),
           h(W.Button, { icon: 'upload', disabled: busy, onClick: () => openCreateModal('import') }, pptText('导入 PPTX 翻新', 'Import & Modernize .pptx')),
           h(W.IconButton, { icon: 'refresh', 'data-tour': 'ppt-deliver', label: t('刷新项目'), 'aria-busy': busy ? 'true' : undefined, disabled: busy, onClick: refreshList })),
     },
@@ -1021,7 +1021,7 @@ window.__ModuleLoader__.load({ id: 'dsh-ppt', factory: require => {
         : h(W.Empty,{icon:'slides',title:t("还没有可以编辑的项目"),action:h(React.Fragment,null,[
             h(W.Button, { key: 'demo', variant: 'primary', icon: 'sparkles', disabled: busy, onClick: createDemo }, pptText('一键体验旗舰示例', 'Load Flagship Demo')),
             h(W.Button, { key: 'create', icon: 'plus', disabled: busy, onClick: () => openCreateModal('create') }, pptText('新建演示文稿', 'New presentation')),
-            h(W.Button, { key: 'office', icon: 'file', disabled: busy, onClick: () => openCreateModal('office') }, pptText('导入 Excel / Word / PDF', 'Import Excel / Word / PDF')),
+            h(W.Button, { key: 'office', icon: 'file', disabled: busy, onClick: () => openCreateModal('office') }, pptText('导入 Excel / Word / PDF / HTML', 'Import Excel / Word / PDF / HTML')),
             h(W.Button, { key: 'import', icon: 'upload', disabled: busy, onClick: () => openCreateModal('import') }, pptText('导入 PPTX 翻新', 'Import & Modernize .pptx')),
             h(W.Button, { key: 'copy', icon: 'copy', onClick: copyExample }, t("复制示例")),
             h(W.Button, { key: 'refresh', icon: 'refresh', 'aria-busy': busy ? 'true' : undefined, disabled: busy, onClick: refreshList }, t("刷新项目"))])},

@@ -1,11 +1,11 @@
 /**
- * deck-office.mjs —— 零新增依赖的 .xlsx / .csv / .tsv / .docx / .pdf 直接吞吐解析器与数据视觉画像引擎。
+ * deck-office.mjs —— 零新增依赖的 .xlsx / .csv / .tsv / .docx / .pdf / .html 直接吞吐解析器与数据视觉画像引擎。
  * 复用 deck-utils.mjs 原生 node:zlib ZIP 读取、平衡标签扫描与光栅头校验，零外部新依赖。
  */
 
 import { lstatSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { createRequire } from 'node:module'
-import { basename, extname, join, resolve } from 'node:path'
+import { basename, dirname, extname, join, resolve, sep } from 'node:path'
 import { inflateRawSync, inflateSync } from 'node:zlib'
 import { promoteMarkdownSlides, inferThemeFromContent } from './deck-director.mjs'
 import { buildHybridEnrichmentPlan, mergeHybridEvidence } from './deck-evidence.mjs'
@@ -44,7 +44,7 @@ function readOfficeInput(options = {}) {
     if (!sourceName) sourceName = options.format ? `upload.${options.format}` : 'upload.xlsx'
   } else {
     const rawPath = String(options.filePath ?? options.path ?? '').trim()
-    if (!rawPath) fail('请提供有效的 .xlsx / .csv / .tsv / .docx 文件路径', 'Provide a valid .xlsx / .csv / .tsv / .docx filePath')
+    if (!rawPath) fail('请提供有效的 .xlsx / .csv / .tsv / .docx / .pdf / .html 文件路径', 'Provide a valid .xlsx / .csv / .tsv / .docx / .pdf / .html filePath')
     resolvedPath = resolve(String(options.cwd ?? '.'), rawPath)
     let stat
     try { stat = lstatSync(resolvedPath) } catch { fail('找不到 Office 文件：' + resolvedPath, 'Office file not found: ' + resolvedPath) }
@@ -53,9 +53,11 @@ function readOfficeInput(options = {}) {
     if (!sourceName) sourceName = basename(resolvedPath)
   }
   if (bytes.length === 0 || bytes.length > MAX_OFFICE_BYTES) fail('Office 文件为空或超过 32 MiB 限制')
-  const format = (options.format || extname(sourceName).slice(1) || extname(resolvedPath).slice(1)).toLowerCase().trim()
-  if (!['xlsx', 'csv', 'tsv', 'docx', 'pdf'].includes(format)) fail('仅支持导入 .xlsx、.csv、.tsv、.docx 或 .pdf 文件，当前格式：' + (format || '未知'))
-  return { bytes, format, fileName: (extname(sourceName) ? sourceName : basename(resolvedPath)) || `office.${format}`, resolvedPath: resolvedPath || sourceName }
+  const rawFmt = (options.format || extname(sourceName).slice(1) || extname(resolvedPath).slice(1)).toLowerCase().trim()
+  const format = rawFmt === 'htm' ? 'html' : rawFmt
+  if (!['xlsx', 'csv', 'tsv', 'docx', 'pdf', 'html'].includes(format)) fail('仅支持导入 .xlsx、.csv、.tsv、.docx、.pdf 或 .html 文件，当前格式：' + (rawFmt || '未知'))
+  const displayFileName = sourceName ? (extname(sourceName) ? sourceName : `${sourceName}.${rawFmt || format}`) : (basename(resolvedPath) || `office.${format}`)
+  return { bytes, format, fileName: displayFileName, resolvedPath: resolvedPath || displayFileName }
 }
 
 // ---------------------------------------------------------------------------
@@ -256,7 +258,8 @@ function profileColumns(rows) {
         if (targetUnit) unit = targetUnit
       }
     }
-    return { index: colIdx, header: header || `Col ${colIdx + 1}`, values: vals, parsed, isNumeric, isPercentCol: isNumeric && pctHits >= Math.max(1, hits.length * 0.6), unit }
+    const headerIsPercent = isNumeric && /[%％]/.test(String(header || ''))
+    return { index: colIdx, header: header || `Col ${colIdx + 1}`, values: vals, parsed, isNumeric, isPercentCol: isNumeric && pctHits >= Math.max(1, hits.length * 0.6), headerIsPercent, unit }
   })
 }
 
@@ -338,6 +341,9 @@ function tryBuildGanttSlide(sheetName, headers, dataRows, cols, en) {
 
 function tryBuildMarimekkoSlide(sheetName, headers, dataRows, cols, en) {
   if (cols.length < 3 || dataRows.length < 2) return null
+  const isTimeAxis = /(?:季度|月份|年份|日期|时间|周期|quarter|month|year|date|period|week)/i.test(String(headers[0] || ''))
+    || dataRows.filter((r) => /^(?:(?:19|20)\d{2}(?:\s*Q[1-4]|[-/]\d{1,2})?|FY\d{2,4}|Q[1-4]|\d{1,2}月|Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec)\b/i.test(String(r[0] || '').trim())).length >= Math.ceil(dataRows.length * 0.5)
+  if (isTimeAxis) return null
   const src = en ? `Source: Sheet "${sheetName}"` : `数据来源：工作表「${sheetName}」`
   const sizeCol = cols[1], shareCols = cols.slice(2).filter((c) => c.isNumeric)
   const sharePct = shareCols.length >= 2 && shareCols.some((c) => c.isPercentCol || /份额|占比|share|pct|%/i.test(c.header))
@@ -432,13 +438,16 @@ function buildNumericSheetSlides(sheet, en) {
     if (numCols.length >= 2) {
       const [s0, s1] = numCols, v0 = colVals(s0), v1 = colVals(s1)
       const max0 = Math.max(1e-9, ...v0.map(Math.abs)), max1 = Math.max(1e-9, ...v1.map(Math.abs))
-      if (Math.max(max0 / max1, max1 / max0) > 10 || s0.isPercentCol !== s1.isPercentCol) {
-        const [maj, min, majV, minV] = max0 >= max1 ? [s0, s1, v0, v1] : [s1, s0, v1, v0]
+      const s0Pct = s0.isPercentCol || s0.headerIsPercent, s1Pct = s1.isPercentCol || s1.headerIsPercent
+      if (Math.max(max0 / max1, max1 / max0) > 10 || s0Pct !== s1Pct) {
+        const [maj, min, majV, minV] = s0Pct !== s1Pct
+          ? (s0Pct ? [s1, s0, v1, v0] : [s0, s1, v0, v1])
+          : (max0 >= max1 ? [s0, s1, v0, v1] : [s1, s0, v1, v0])
         chartSpec = {
           kind: 'combo', categories, unit: maj.unit, showValues: categories.length <= 8,
           series: [{ name: maj.header, values: majV, chartKind: 'column' }, { name: min.header, values: minV, chartKind: 'line', secondaryAxis: true }],
         }
-        kpiDelta = `${min.header}: ${formatNumCompact(minV.at(-1), min.unit)}`
+        kpiDelta = `${min.header}: ${formatNumCompact(minV.at(-1), min.unit || (min.headerIsPercent ? '%' : ''))}`
       }
     }
     if (!chartSpec) {
@@ -983,6 +992,277 @@ function parsePdfDocument(bytes, fileName, langHint) {
 }
 
 // ---------------------------------------------------------------------------
+// Zero-dep Pure-Node .html / .htm Report & Slide Deck Extractor (XSS/SSRF-safe)
+// ---------------------------------------------------------------------------
+
+const HTML_NAMED_ENTITIES = {
+  nbsp: ' ', mdash: '—', ndash: '–', hellip: '…', rarr: '→', larr: '←', times: '×', plusmn: '±',
+  copy: '©', reg: '®', trade: '™', yen: '¥', euro: '€', pound: '£', bull: '•', middot: '·',
+  ldquo: '“', rdquo: '”', lsquo: '‘', rsquo: '’', laquo: '«', raquo: '»',
+}
+const decodeHtml = (s) => decodeXml(String(s ?? '').replace(/&([a-zA-Z]+);/g, (m, k) => HTML_NAMED_ENTITIES[k] ?? m))
+const htmlText = (frag) => cleanLine(decodeHtml(String(frag ?? '').replace(/<br\s*\/?>/gi, ' ').replace(/<\/(?:p|div|li|tr|h[1-6]|section|article)>/gi, ' ').replace(/<[^>]+>/g, '')))
+const htmlInlineMd = (frag) => cleanLine(decodeHtml(
+  String(frag ?? '')
+    .replace(/<(strong|b)\b[^>]*>([\s\S]*?)<\/\1>/gi, (_, _t, inner) => { const t = cleanLine(inner.replace(/<[^>]+>/g, '')); return t ? `**${t}**` : '' })
+    .replace(/<br\s*\/?>/gi, ' ')
+    .replace(/<[^>]+>/g, ''),
+))
+const htmlAttr = (openTag, name) => {
+  const m = new RegExp(`\\b${name}\\s*=\\s*(?:"([^"]*)"|'([^']*)'|([^\\s>]+))`, 'i').exec(openTag)
+  return m ? decodeHtml(m[1] ?? m[2] ?? m[3] ?? '').trim() : ''
+}
+
+function topLevelHtmlElements(html, tag) {
+  const all = findBalancedElements(html, tag)
+  if (all.length <= 1) return all
+  const out = []
+  let lastEnd = -1
+  for (const el of all) {
+    if (el.start >= lastEnd) { out.push(el); lastEnd = el.end }
+  }
+  return out
+}
+
+function extractSafeHtmlImages(frag, baseDir, seenMap) {
+  const imgs = []
+  const re = /<img\b[^>]*>/gi
+  let m
+  while ((m = re.exec(frag)) !== null && imgs.length < 6) {
+    const src = htmlAttr(m[0], 'src'), alt = cleanLine(htmlAttr(m[0], 'alt')).slice(0, 120)
+    if (!src) continue
+    if (/^data:image\/(png|jpeg|jpg|webp);base64,/i.test(src)) {
+      const b64 = src.split(',')[1] || ''
+      const buf = Buffer.from(b64, 'base64')
+      if (!buf.length || buf.length > MAX_IMAGE_BYTES) continue
+      const info = inspectRasterImageBytes(buf)
+      if (!info?.mime) continue
+      const uri = `data:${info.mime};base64,${buf.toString('base64')}`
+      if (!seenMap.has(uri)) seenMap.set(uri, { name: `html-img-${seenMap.size + 1}.${info.ext}`, dataUri: uri })
+      imgs.push({ src: uri, alt })
+      continue
+    }
+    if (!baseDir || /^(?:https?:|file:|javascript:|data:|\/\/|[a-zA-Z]:|\/|\\)/i.test(src)) continue
+    const cleanRel = src.split(/[?#]/)[0].trim()
+    if (!cleanRel || cleanRel.includes('..') || cleanRel.includes('\\')) continue
+    const resolved = resolve(baseDir, cleanRel)
+    const rootPrefix = baseDir.endsWith(sep) ? baseDir : baseDir + sep
+    if (!resolved.startsWith(rootPrefix)) continue
+    try {
+      const st = lstatSync(resolved)
+      if (!st.isFile() || st.isSymbolicLink() || st.size <= 0 || st.size > MAX_IMAGE_BYTES) continue
+      const buf = readFileSync(resolved)
+      const info = inspectRasterImageBytes(buf)
+      if (!info?.mime) continue
+      const uri = `data:${info.mime};base64,${buf.toString('base64')}`
+      if (!seenMap.has(uri)) seenMap.set(uri, { name: basename(resolved), dataUri: uri })
+      imgs.push({ src: uri, alt: alt || basename(resolved, extname(resolved)) })
+    } catch { /* skip unreadable relative asset */ }
+  }
+  return imgs
+}
+
+function parseHtmlTable(tableXml) {
+  const rows = []
+  for (const tr of topLevelHtmlElements(tableXml, 'tr')) {
+    const cells = []
+    const cellRe = /<(th|td)\b[^>]*>([\s\S]*?)<\/\1>/gi
+    let cm
+    while ((cm = cellRe.exec(tr.innerXml)) !== null) cells.push(htmlText(cm[2]))
+    if (cells.some(Boolean)) rows.push(cells)
+  }
+  return sanitizeImportedTable(rows).rows
+}
+
+const KPI_VAL_RE = /^[¥$€£+\-≈~]?\d[\d.,]*(?:\s*(?:%|pp|亿|万|千万|亿元|万元|千|k|M|B|T|x|倍|ms|s|小时|天|周|月|个月|年|元|台|家|万台|k\$))?$/i
+
+function extractHtmlKpiItems(blockHtml) {
+  const candidates = [...topLevelHtmlElements(blockHtml, 'div'), ...topLevelHtmlElements(blockHtml, 'li'), ...topLevelHtmlElements(blockHtml, 'article')]
+  const extractPair = (inner) => {
+    const parts = []
+    const childRe = /<(div|span|p|strong|b|h[3-6]|dt|dd)\b[^>]*>([\s\S]*?)<\/\1>/gi
+    let cm
+    while ((cm = childRe.exec(inner)) !== null && parts.length < 4) {
+      if (/<(?:div|table|ul|ol|section)\b/i.test(cm[2])) continue
+      const txt = htmlText(cm[2])
+      if (txt) parts.push(txt)
+    }
+    if (parts.length < 2) return null
+    const valIdx = parts.findIndex((p) => p.length <= 24 && KPI_VAL_RE.test(p))
+    if (valIdx < 0) return null
+    const value = parts[valIdx]
+    const rest = parts.filter((_, idx) => idx !== valIdx)
+    const labelRaw = rest[0] || ''
+    const deltaMatch = /\(([+\-]\d[^)]{0,20})\)/.exec(labelRaw)
+    const title = cleanLine(labelRaw.replace(/\([^)]*\)/, '')).slice(0, 32)
+    const text = cleanLine([deltaMatch?.[1] || '', rest.slice(1).join(' · ')].filter(Boolean).join(' · ')).slice(0, 64)
+    return title ? { value, title, ...(text ? { text } : {}) } : null
+  }
+  const items = []
+  for (const c of candidates) {
+    if (items.length >= 6) break
+    const hasKpiHint = /\b(kpi|metric|stat|figure|highlight)\b/i.test(c.attrs || '')
+    const pair = extractPair(c.innerXml)
+    if (pair && (hasKpiHint || candidates.length >= 2)) items.push(pair)
+  }
+  return items.length >= 2 ? items.slice(0, 4) : []
+}
+
+function splitHtmlIntoBlocks(bodyHtml) {
+  const secEls = topLevelHtmlElements(bodyHtml, 'section')
+  if (secEls.length >= 2) {
+    const flat = []
+    for (const s of secEls) {
+      const innerSecs = topLevelHtmlElements(s.innerXml, 'section')
+      if (innerSecs.length >= 2) flat.push(...innerSecs.map((x) => x.innerXml))
+      else flat.push(s.innerXml)
+    }
+    return flat
+  }
+  const slideDivs = topLevelHtmlElements(bodyHtml, 'div').filter((d) => /\b(slide|page|panel|section|card-group)\b|data-slide/i.test(d.attrs || ''))
+  if (slideDivs.length >= 2) return slideDivs.map((d) => d.innerXml)
+  const articles = topLevelHtmlElements(bodyHtml, 'article')
+  if (articles.length >= 2) return articles.map((a) => a.innerXml)
+  const headingSplit = bodyHtml.split(/(?=<h[123]\b[^>]*>)/i).map((x) => x.trim()).filter((x) => htmlText(x).length > 0)
+  return headingSplit.length ? headingSplit : [bodyHtml]
+}
+
+export function parseHtmlDocument(bytes, fileName = 'document.html', langHint, baseDir) {
+  const buf = Buffer.isBuffer(bytes) ? bytes : Buffer.from(bytes)
+  if (!buf.length || buf.includes(0)) fail('HTML 文件为空或包含非法二进制内容', 'HTML file is empty or contains invalid binary bytes')
+  const rawHtml = buf.toString('utf8')
+  const titleMatch = /<title\b[^>]*>([\s\S]*?)<\/title>/i.exec(rawHtml)
+  const metaTitle = titleMatch ? htmlText(titleMatch[1]) : ''
+
+  const cleaned = rawHtml
+    .replace(/<!--[\s\S]*?-->/g, '')
+    .replace(/<(script|style|noscript|template|iframe|object|embed|svg)\b[^>]*>[\s\S]*?<\/\1>/gi, '')
+    .replace(/<(?:iframe|object|embed|meta|link)\b[^>]*\/?>/gi, '')
+  const bodyMatch = /<body\b[^>]*>([\s\S]*?)<\/body>/i.exec(cleaned)
+  const bodyHtml = bodyMatch ? bodyMatch[1] : cleaned.replace(/<head\b[^>]*>[\s\S]*?<\/head>/gi, '')
+  const plainAll = htmlText(bodyHtml)
+  if (!plainAll) fail('HTML 文件中未检测到可提取的正文内容', 'No extractable text found in HTML document')
+
+  const en = langHint ? langHint === 'en' : countCjk(`${metaTitle} ${plainAll.slice(0, 1200)}`) < 4
+  const fallbackTitle = cleanLine(fileName.replace(/\.[^.]+$/, '')) || (en ? 'HTML Presentation' : 'HTML 文档汇报')
+  const blocks = splitHtmlIntoBlocks(bodyHtml)
+  const mediaMap = new Map(), rawSections = [], htmlSheets = [], slides = []
+  let coverTitle = metaTitle || fallbackTitle, coverKicker = en ? 'HTML IMPORT' : 'HTML 文档智能转译', coverSubtitle = ''
+  let kpiCount = 0, tableCount = 0
+
+  blocks.forEach((blk, idx) => {
+    const h1 = /<h1\b[^>]*>([\s\S]*?)<\/h1>/i.exec(blk)
+    const h2 = /<h2\b[^>]*>([\s\S]*?)<\/h2>/i.exec(blk)
+    const h3 = /<h3\b[^>]*>([\s\S]*?)<\/h3>/i.exec(blk)
+    const heading = htmlText((h1 || h2 || h3)?.[1] || '')
+    const imgs = extractSafeHtmlImages(blk, baseDir, mediaMap)
+
+    // Detect Hero / Cover block (first block with <h1> and no table/list/KPI grid)
+    if (idx === 0 && h1 && !/<table\b|<ul\b|<ol\b/i.test(blk) && extractHtmlKpiItems(blk).length === 0) {
+      const h1Text = htmlText(h1[1])
+      if (h1Text) coverTitle = h1Text
+      const ps = topLevelHtmlElements(blk, 'p').map((p) => htmlText(p.innerXml)).filter(Boolean)
+      const beforeH1 = blk.slice(0, h1.index)
+      const preP = topLevelHtmlElements(beforeH1, 'p').map((p) => htmlText(p.innerXml)).filter(Boolean)[0]
+      if (preP && preP.length <= 60) coverKicker = preP
+      const afterPs = ps.filter((p) => p !== preP)
+      if (afterPs.length) coverSubtitle = afterPs[0].slice(0, 110)
+      return
+    }
+
+    const tableEls = topLevelHtmlElements(blk, 'table')
+    const tables = tableEls.map((t) => parseHtmlTable(t.outerXml)).filter((rows) => rows.length >= 2 && rows[0].length >= 2)
+    const blkNoTables = stripXmlRanges(blk, tableEls)
+    const pres = topLevelHtmlElements(blkNoTables, 'pre')
+    const quotes = topLevelHtmlElements(blkNoTables, 'blockquote').map((q) => htmlText(q.innerXml)).filter(Boolean)
+    const kpiItems = tables.length === 0 ? extractHtmlKpiItems(blkNoTables) : []
+
+    const listItems = []
+    for (const li of topLevelHtmlElements(blkNoTables, 'li')) {
+      const md = htmlInlineMd(li.innerXml)
+      if (md) listItems.push(md)
+    }
+    const blkNoLists = stripXmlRanges(blkNoTables, [...topLevelHtmlElements(blkNoTables, 'ul'), ...topLevelHtmlElements(blkNoTables, 'ol'), ...pres, ...topLevelHtmlElements(blkNoTables, 'blockquote')])
+    const paras = kpiItems.length ? [] : topLevelHtmlElements(blkNoLists, 'p').map((p) => htmlInlineMd(p.innerXml)).filter(Boolean)
+    const bullets = [...listItems, ...paras].filter((b) => b && b !== heading)
+
+    const secTitle = heading || (kpiItems.length ? (en ? 'Key Performance Metrics' : '核心经营指标总览') : tables.length ? (en ? 'Data Breakdown & Trends' : '核心数据与趋势分析') : (en ? `Section ${idx + 1}` : `核心要点 ${idx + 1}`))
+    rawSections.push({ title: secTitle, level: h1 ? 1 : 2, bullets, tables, images: imgs, mermaids: [], formulas: [] })
+    const kicker = `${String(rawSections.length).padStart(2, '0')} · ${secTitle.slice(0, 18)}`
+
+    if (kpiItems.length >= 2 && slides.length < 18) {
+      kpiCount += kpiItems.length
+      slides.push({ layout: 'kpi', kicker, title: secTitle, items: kpiItems, source: fileName })
+    }
+    for (const rows of tables) {
+      if (slides.length >= 18) break
+      tableCount += 1
+      const cols = profileColumns(rows)
+      if (rows.length >= 3 && cols.some((c) => c.isNumeric)) {
+        const sheet = { name: secTitle.slice(0, 40), bannerTitle: '', rows }
+        htmlSheets.push(sheet)
+        const chartSlides = buildNumericSheetSlides(sheet, en).slides
+        if (chartSlides.length) {
+          slides.push({ ...chartSlides[0], kicker: secTitle.slice(0, 40), title: heading || chartSlides[0].title, source: fileName })
+          continue
+        }
+      }
+      slides.push(buildSanitizedTableSlide(rows, { kicker, title: secTitle, source: fileName, maxRows: 8 }))
+    }
+    for (const pre of pres) {
+      if (slides.length >= 18) break
+      const codeText = decodeHtml(pre.innerXml.replace(/<[^>]+>/g, '')).trim()
+      const langM = /language-([a-z0-9_+-]+)/i.exec(pre.outerXml.slice(0, 200))
+      if (codeText) slides.push({ layout: 'code', kicker, title: secTitle, code: codeText.slice(0, 2000), ...(langM ? { language: langM[1] } : {}), source: fileName })
+    }
+    if (quotes.length && slides.length < 18) {
+      slides.push({ layout: 'quote', kicker, title: secTitle, text: quotes[0].slice(0, 260), source: fileName })
+    }
+
+    const structuredCards = listItems.length >= 2 && listItems.length <= 6
+      ? listItems.map((it, ci) => {
+          const m = /^\*\*([^*]{1,36})\*\*\s*[:：\-—]?\s*(.*)$/.exec(it)
+          return m && m[2] ? { tag: `0${ci + 1}`, title: m[1].trim(), text: m[2].trim().slice(0, 96) } : null
+        }).filter(Boolean)
+      : []
+
+    if (structuredCards.length >= Math.ceil(listItems.length * 0.6) && structuredCards.length >= 2 && slides.length < 18) {
+      slides.push({ layout: 'cards', variant: 'pillars', kicker, title: secTitle, items: structuredCards, source: fileName })
+    } else if (imgs.length && bullets.length && slides.length < 18) {
+      slides.push({ layout: 'image-right', variant: 'framed', kicker, title: secTitle, image: { src: imgs[0].src, alt: imgs[0].alt || secTitle, fit: 'contain' }, bullets: bullets.slice(0, 4), source: fileName })
+    } else if (bullets.length && slides.length < 18) {
+      for (let i = 0; i < bullets.length && slides.length < 18; i += 5) {
+        slides.push({ layout: 'bullets', kicker, title: i === 0 ? secTitle : `${secTitle} (${Math.floor(i / 5) + 1})`, bullets: bullets.slice(i, i + 5), source: fileName })
+      }
+    } else if (imgs.length && !tables.length && !kpiItems.length && slides.length < 18) {
+      slides.push({ layout: 'image', variant: 'framed', kicker, title: secTitle, image: { src: imgs[0].src, alt: imgs[0].alt || secTitle, fit: 'contain' }, source: fileName })
+    }
+  })
+
+  if (!slides.length) slides.push({ layout: 'bullets', kicker: '01', title: coverTitle, bullets: plainAll.split(/[。！？\n]+/).map(cleanLine).filter(Boolean).slice(0, 5), source: fileName })
+
+  const deckSlides = [
+    { layout: 'cover', kicker: coverKicker, title: coverTitle, subtitle: coverSubtitle || (en ? `Converted natively from ${fileName}` : `由 ${fileName} 原生解析并排版成稿`) },
+    ...(rawSections.length >= 5 ? [{ layout: 'agenda', variant: 'cards', kicker: en ? 'AGENDA' : '内容结构', title: en ? 'Document structure and highlights' : '核心章节与内容脉络', bullets: rawSections.slice(0, 6).map((s) => s.title) }] : []),
+    ...slides,
+    {
+      layout: 'closing', variant: 'cta-cards', kicker: en ? 'SUMMARY' : '总结与后续推进',
+      title: en ? 'Key conclusions and recommended next actions' : '核心结论确认与下一步推进计划',
+      subtitle: en ? `Source HTML: ${fileName}` : `原始 HTML 文档：${fileName}`,
+      items: rawSections.slice(0, 3).map((s, i) => ({ tag: `0${i + 1}`, title: s.title.slice(0, 36), text: s.bullets[0] ? cleanLine(s.bullets[0].replace(/\*\*/g, '')).slice(0, 60) : '' })),
+    },
+  ]
+
+  const promoted = promoteMarkdownSlides(deckSlides, { explicitSmartLayout: true })
+  return {
+    title: coverTitle, language: en ? 'en' : 'zh', slides: promoted, _rawSections: rawSections,
+    ...(htmlSheets.length ? { _sheets: htmlSheets } : {}),
+    _embeddedMedia: [...mediaMap.values()],
+    stats: { sourceFormat: 'html', sectionCount: rawSections.length, tableCount, kpiCount, imageCount: mediaMap.size, slideCount: promoted.length },
+  }
+}
+
+// ---------------------------------------------------------------------------
 // Zero-dep Local Image Inspector & Natural-Language Instructions Parser
 // ---------------------------------------------------------------------------
 
@@ -1122,7 +1402,7 @@ function bindSlidesWithAutoDataModel(slides, autoBound) {
   })
 }
 
-const PACK_DOC_EXTS = new Set(['.docx', '.pdf'])
+const PACK_DOC_EXTS = new Set(['.docx', '.pdf', '.html', '.htm'])
 const PACK_DATA_EXTS = new Set(['.xlsx', '.csv', '.tsv'])
 const PACK_IMG_EXTS = new Set(['.png', '.jpg', '.jpeg', '.webp'])
 const isSupportedPackExt = (ext) => PACK_DOC_EXTS.has(ext) || PACK_DATA_EXTS.has(ext) || PACK_IMG_EXTS.has(ext)
@@ -1147,7 +1427,7 @@ function collectPackFiles(rawFilePaths, cwd, signal) {
     }
   }
   const unique = [...new Set(out)].sort((a, b) => packPriority(a) - packPriority(b) || basename(a).localeCompare(basename(b))).slice(0, 12)
-  if (!unique.length) fail('目录中未找到可导入的素材文件（支持 .xlsx / .csv / .tsv / .docx / .pdf / .png / .jpg / .webp）', 'No supported source files found')
+  if (!unique.length) fail('目录中未找到可导入的素材文件（支持 .xlsx / .csv / .tsv / .docx / .pdf / .html / .png / .jpg / .webp）', 'No supported source files found')
   return unique
 }
 
@@ -1285,7 +1565,7 @@ async function extractMultiSourcePack(rawFilePaths, options = {}) {
       continue
     }
     const single = await extractSingleOfficeFile({ ...options, filePath: file, filePaths: undefined })
-    if (PACK_DOC_EXTS.has(ext)) counts.docs += 1
+    if (PACK_DOC_EXTS.has(ext)) { counts.docs += 1; if (Array.isArray(single._sheets) && single._sheets.length) collectedSheets.push(...single._sheets) }
     else { counts.tables += 1; if (Array.isArray(single._sheets)) collectedSheets.push(...single._sheets) }
 
     const innerBody = (single.slides || []).filter((s) => !['cover', 'closing', 'agenda'].includes(s.layout))
@@ -1382,12 +1662,15 @@ async function extractSingleOfficeFile(options = {}) {
     parsed = profileTabularWorkbook([{ name: cleanLine(input.fileName.replace(/\.[^.]+$/, '')) || (en ? 'Dataset' : '数据表'), bannerTitle: '', rows }], input.fileName, en)
   } else if (input.format === 'pdf') {
     parsed = parsePdfDocument(input.bytes, input.fileName, options.lang)
+  } else if (input.format === 'html') {
+    const baseDir = input.resolvedPath && input.resolvedPath !== input.fileName ? dirname(input.resolvedPath) : undefined
+    parsed = parseHtmlDocument(input.bytes, input.fileName, options.lang, baseDir)
   } else {
     parsed = parseDocxArchive(input.bytes, input.fileName)
   }
 
   let slides = parsed.slides
-  if (parsedInstr.skipAgenda && (input.format === 'pdf' || input.format === 'docx')) slides = slides.filter((s) => s.layout !== 'agenda')
+  if (parsedInstr.skipAgenda && ['pdf', 'docx', 'html'].includes(input.format)) slides = slides.filter((s) => s.layout !== 'agenda')
   slides = applyMaxSlidesBudget(slides, maxBudget, parsedInstr.focusTerms)
   return { ok: true, importedFrom: input.resolvedPath, ...parsed, slides, stats: { ...parsed.stats, slideCount: slides.length } }
 }
