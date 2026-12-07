@@ -87,14 +87,28 @@ const messages: Record<string, string> = {
   '请求必须是对象': 'The request must be an object.',
 }
 
+const FALLBACK_RULES: ReadonlyArray<[RegExp, string]> = [
+  [/外部修改|成品校验|保留原成品/, 'Outputs changed externally, are missing, or have no integrity record. Keep the originals and use Save a copy. The copy comes from JSON and does not import Office edits.'],
+  [/修订号冲突|已被修改|正在被另一次|其他操作修改/, 'The project changed or is busy. Load the latest version and review your edits before retrying.'],
+  [/渲染引擎不可用/, 'The optional PPTX renderer is unavailable. Install the supported LibreOffice Kit version and restart DSH.'],
+  [/渲染超过|超时/, 'PPTX rendering timed out. Try a smaller presentation and check the renderer logs.'],
+  [/面板不支持修改此字段/, 'This field cannot be edited from the panel.'],
+  [/未知主题|不支持的主题/, 'Unknown theme identifier. Choose one of the built-in themes.'],
+  [/没有可撤销|无法撤销|历史记录为空/, 'No change is available to undo.'],
+  [/至少保留一页/, 'Keep at least one slide in the presentation.'],
+  [/工程页数超过 120|超过 120/, 'A presentation can contain at most 120 slides.'],
+  [/brand\.footer 最多 100 字符/, 'The brand footer must be 100 characters or fewer.'],
+  [/缺少 chart 对象/, 'This slide has no chart data. Choose another layout or add chart data first.'],
+  [/图片需使用 .* 布局/, 'Images require an image, image-left, image-right, gallery, cover, or mockup layout.'],
+  [/图表需使用 .* 布局/, 'Charts require a chart, chart-split, waterfall, or radar layout.'],
+  [/没有.*图片|超过.*MiB|图片.*无效/, 'The image is invalid or too large. Choose another PNG or JPEG image.'],
+]
+
 export function splitBilingualMessage(message: string): { zh: string; en: string } | null {
   const idx = message.lastIndexOf(' / ')
   if (idx <= 0) return null
-  const left = message.slice(0, idx)
-  const right = message.slice(idx + 3).trim()
-  if (!/[\u3400-\u9fff]/.test(left)) return null
-  if (!right || /[\u3400-\u9fff]/.test(right)) return null
-  if (!/^[A-Z]/.test(right) || !/\s/.test(right)) return null
+  const left = message.slice(0, idx), right = message.slice(idx + 3).trim()
+  if (!/[\u3400-\u9fff]/.test(left) || !right || /[\u3400-\u9fff]/.test(right) || !/^[A-Z]/.test(right) || !/\s/.test(right)) return null
   return { zh: left, en: right }
 }
 
@@ -102,20 +116,8 @@ export function englishWorkbenchMessage(message: string): string {
   if (messages[message]) return messages[message]
   const bilingual = splitBilingualMessage(message)
   if (bilingual) return bilingual.en
-  if (/外部修改|成品校验|保留原成品/.test(message)) return 'Outputs changed externally, are missing, or have no integrity record. Keep the originals and use Save a copy. The copy comes from JSON and does not import Office edits.'
-  if (/修订号冲突|已被修改|正在被另一次|其他操作修改/.test(message)) return 'The project changed or is busy. Load the latest version and review your edits before retrying.'
-  if (/渲染引擎不可用/.test(message)) return 'The optional PPTX renderer is unavailable. Install the supported LibreOffice Kit version and restart DSH.'
-  if (/渲染超过|超时/.test(message)) return 'PPTX rendering timed out. Try a smaller presentation and check the renderer logs.'
-  if (/面板不支持修改此字段/.test(message)) return 'This field cannot be edited from the panel.'
-  if (/未知主题|不支持的主题/.test(message)) return 'Unknown theme identifier. Choose one of the built-in themes.'
-  if (/没有可撤销|无法撤销|历史记录为空/.test(message)) return 'No change is available to undo.'
-  if (/至少保留一页/.test(message)) return 'Keep at least one slide in the presentation.'
-  if (/工程页数超过 120|超过 120/.test(message)) return 'A presentation can contain at most 120 slides.'
-  if (/brand\.footer 最多 100 字符/.test(message)) return 'The brand footer must be 100 characters or fewer.'
-  if (/缺少 chart 对象/.test(message)) return 'This slide has no chart data. Choose another layout or add chart data first.'
-  if (/图片需使用 .* 布局/.test(message)) return 'Images require an image, image-left, image-right, gallery, cover, or mockup layout.'
-  if (/图表需使用 .* 布局/.test(message)) return 'Charts require a chart, chart-split, waterfall, or radar layout.'
-  if (/没有.*图片|超过.*MiB|图片.*无效/.test(message)) return 'The image is invalid or too large. Choose another PNG or JPEG image.'
+  const hit = FALLBACK_RULES.find(([re]) => re.test(message))
+  if (hit) return hit[1]
   return /[\u3400-\u9fff]/.test(message) ? 'The operation failed. Check the project files and DSH logs, then try again.' : message
 }
 
@@ -139,22 +141,19 @@ const quality: Record<string, [string, string]> = {
   'missing-logo': ['The brand logo asset is missing.', 'Provide the logo again.'],
   'invalid-logo': ['The brand logo asset is invalid.', 'Replace the logo with a valid image.'],
   'SLOP-01': ['The slide title reads like a generic topic label rather than a takeaway.', 'Rewrite the title as a clear, evidence-backed conclusion sentence.'],
-  'weak-title': ['The slide title reads like a generic topic label rather than a takeaway.', 'Rewrite the title as a clear, evidence-backed conclusion sentence.'],
   'SLOP-02': ['Repeated generic kickers weaken chapter orientation.', 'Use meaningful chapter breadcrumbs instead of generic labels.'],
-  'repeated-kicker': ['Repeated generic kickers weaken chapter orientation.', 'Use meaningful chapter breadcrumbs instead of generic labels.'],
   'SLOP-03': ['Too many bullet items compete for attention on one slide.', 'Split the slide or switch to cards, comparison, or process steps.'],
   'SLOP-04': ['Card or body text is too dense for comfortable projection.', 'Trim each item to its core point so body text stays above 13.5pt.'],
   'SLOP-06': ['Single-series legends or dense gridlines add visual clutter.', 'Prefer direct value labels, muted hairlines, and focal highlights.'],
   'SLOP-07': ['Custom colours fall below recommended contrast thresholds.', 'Use the Style Studio sanitizer or increase foreground/background contrast.'],
   'SLOP-08': ['Several consecutive slides repeat the same layout.', 'Vary slide archetypes (KPI, cards, comparison, process, chart) to improve pacing.'],
-  'monotonous-layout': ['Several consecutive slides repeat the same layout.', 'Vary slide archetypes (KPI, cards, comparison, process, chart) to improve pacing.'],
   'SLOP-09': ['The closing slide lacks a concrete next step or call to action.', 'Add actionable next steps, owners, or contact details to the closing slide.'],
-  'weak-closing': ['The closing slide lacks a concrete next step or call to action.', 'Add actionable next steps, owners, or contact details to the closing slide.'],
 }
+const QUALITY_ALIAS: Record<string, string> = { 'weak-title': 'SLOP-01', 'repeated-kicker': 'SLOP-02', 'monotonous-layout': 'SLOP-08', 'weak-closing': 'SLOP-09' }
 
 export function bilingualQuality<T extends { issues?: any[] }>(report: T): T {
   return { ...report, issues: report.issues?.map(issue => {
-    const entry = quality[issue.code]
+    const entry = quality[issue.code] ?? quality[QUALITY_ALIAS[issue.code]]
     return { ...issue, messageEn: entry?.[0] ?? englishWorkbenchMessage(issue.message || ''), suggestionEn: entry?.[1] ?? englishWorkbenchMessage(issue.suggestion || '') }
   }) }
 }

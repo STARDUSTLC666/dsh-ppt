@@ -11,60 +11,28 @@
 import { createHash } from 'node:crypto'
 import { basename, extname } from 'node:path'
 import { inflateSync } from 'node:zlib'
-import {
-  normalizeHex,
-  relativeLuminance,
-  contrastRatio,
-  mixHex,
-  bestContrastInk,
-  ensureContrast,
-} from './deck-themes.mjs'
+import { normalizeHex, relativeLuminance, contrastRatio, mixHex, bestContrastInk, ensureContrast } from './deck-themes.mjs'
 import { escapeXml, escapeHtml, CANVAS_IN, EMU_PER_IN, EMU_W, EMU_H } from './deck-chrome.mjs'
+import {
+  findBalancedElements, stripXmlRanges, getXmlAttr, decodeXmlEntities,
+  safePartName, resolvePartRelativePath, relsPathForPart,
+  parseRelationshipsXml, buildRelationshipsXml, inspectRasterImageBytes,
+  SCHEME_PROP_MAP, resolveXmlColorElement, srgbToLinear,
+} from './deck-utils.mjs'
 
+export { findBalancedElements, stripXmlRanges }
 export const TEMPLATE_MASTER_ROLES = Object.freeze(['cover', 'section', 'content', 'closing'])
 export const TEMPLATE_MASTER_MODES = Object.freeze(['native-master', 'overlay'])
 
 const MAX_SINGLE_MEDIA_BYTES = 5 * 1024 * 1024
 const MAX_TOTAL_TEMPLATE_BYTES = 12 * 1024 * 1024
-
-const DEFAULT_MARGINS_IN = Object.freeze({
-  top: 0.36,
-  bottom: 0.45,
-  left: 0.62,
-  right: 0.62,
-})
-
-const CONTENT_PH_TYPES = new Set([
-  '',
-  'title',
-  'ctrtitle',
-  'subtitle',
-  'body',
-  'obj',
-  'pic',
-  'tbl',
-  'chart',
-  'dgm',
-  'media',
-  'clipart',
-  'half',
-  'qtr',
-  'objtx',
-])
-
+const DEFAULT_MARGINS_IN = Object.freeze({ top: 0.36, bottom: 0.45, left: 0.62, right: 0.62 })
+const CONTENT_PH_TYPES = new Set(['', 'title', 'ctrtitle', 'subtitle', 'body', 'obj', 'pic', 'tbl', 'chart', 'dgm', 'media', 'clipart', 'half', 'qtr', 'objtx'])
 const MEDIA_MIME_BY_EXT = Object.freeze({
-  png: 'image/png',
-  jpg: 'image/jpeg',
-  jpeg: 'image/jpeg',
-  webp: 'image/webp',
-  svg: 'image/svg+xml',
-  gif: 'image/gif',
-  emf: 'image/x-emf',
-  wmf: 'image/x-wmf',
+  png: 'image/png', jpg: 'image/jpeg', jpeg: 'image/jpeg', webp: 'image/webp',
+  svg: 'image/svg+xml', gif: 'image/gif', emf: 'image/x-emf', wmf: 'image/x-wmf',
 })
-
 const RASTER_ASSET_EXTS = new Set(['png', 'jpg', 'jpeg', 'webp'])
-
 const SAFE_REL_TYPES = Object.freeze({
   SLIDE_MASTER: 'http://schemas.openxmlformats.org/officeDocument/2006/relationships/slideMaster',
   SLIDE_LAYOUT: 'http://schemas.openxmlformats.org/officeDocument/2006/relationships/slideLayout',
@@ -72,608 +40,244 @@ const SAFE_REL_TYPES = Object.freeze({
   IMAGE: 'http://schemas.openxmlformats.org/officeDocument/2006/relationships/image',
   NOTES_SLIDE: 'http://schemas.openxmlformats.org/officeDocument/2006/relationships/notesSlide',
 })
+const PNG_SIG = Buffer.from([137, 80, 78, 71, 13, 10, 26, 10])
+const SRGB_LIN_LUT = Float64Array.from({ length: 256 }, (_, i) => srgbToLinear(i / 255))
+const PNG_LUM_CACHE = new Map()
+const PNG_LUM_REF_CACHE = new WeakMap()
 
 // ---------------------------------------------------------------------------
-// 平衡 XML 元素扫描器（零外部依赖，正确处理嵌套 <p:grpSp> 与注释/CDATA）
+// 单趟 XML 标签扫描辅助（#148 P1-8）
 // ---------------------------------------------------------------------------
 
 function findTagClose(xml, startIdx) {
-  let quote = ''
-  for (let i = startIdx; i < xml.length; i += 1) {
+  for (let i = startIdx, q = ''; i < xml.length; i += 1) {
     const ch = xml[i]
-    if (quote) {
-      if (ch === quote) quote = ''
-    } else if (ch === '"' || ch === "'") {
-      quote = ch
-    } else if (ch === '>') {
-      return i
-    }
+    if (q) { if (ch === q) q = '' }
+    else if (ch === '"' || ch === "'") q = ch
+    else if (ch === '>') return i
   }
   return -1
 }
 
-function isTagBoundary(ch) {
-  return ch === undefined || ch === '>' || ch === '/' || ch === ' ' || ch === '\t' || ch === '\n' || ch === '\r'
-}
+const isTagBoundary = (ch) => ch === undefined || ch === '>' || ch === '/' || ch === ' ' || ch === '\t' || ch === '\n' || ch === '\r'
 
-/**
- * 扫描 XML 中所有顶层平衡的 `<tagName ...>...</tagName>` 或 `<tagName .../>` 元素。
- */
-export function findBalancedElements(xml, tagName) {
-  if (typeof xml !== 'string' || !xml || !tagName) return []
-  const out = []
-  const openPrefix = '<' + tagName
-  const closePrefix = '</' + tagName
-  let i = 0
-  const len = xml.length
-
-  while (i < len) {
-    const lt = xml.indexOf('<', i)
+function scanTopLevelTags(xml, tagSet, prefixHint = '') {
+  if (typeof xml !== 'string' || !xml) return []
+  const out = [], len = xml.length
+  const hasSpecial = xml.includes('<!--') || xml.includes('<![CDATA[')
+  const seekPrefix = !hasSpecial && prefixHint ? prefixHint : '<'
+  for (let i = 0; i < len;) {
+    const lt = xml.indexOf(seekPrefix, i)
     if (lt < 0) break
-    if (xml.startsWith('<!--', lt)) {
-      const end = xml.indexOf('-->', lt + 4)
-      i = end < 0 ? len : end + 3
-      continue
+    if (hasSpecial) {
+      if (xml.startsWith('<!--', lt)) { const e = xml.indexOf('-->', lt + 4); i = e < 0 ? len : e + 3; continue }
+      if (xml.startsWith('<![CDATA[', lt)) { const e = xml.indexOf(']]>', lt + 9); i = e < 0 ? len : e + 3; continue }
     }
-    if (xml.startsWith('<![CDATA[', lt)) {
-      const end = xml.indexOf(']]>', lt + 9)
-      i = end < 0 ? len : end + 3
-      continue
+    const ch1 = xml[lt + 1]
+    if (ch1 === '/' || ch1 === '?' || ch1 === '!') { i = lt + 1; continue }
+    let nameEnd = lt + 1
+    while (nameEnd < len && !isTagBoundary(xml[nameEnd])) nameEnd += 1
+    const tag = xml.slice(lt + 1, nameEnd)
+    if (!tagSet.has(tag)) { i = nameEnd; continue }
+    const firstGt = findTagClose(xml, nameEnd)
+    if (firstGt < 0) break
+    const rawOpen = xml.slice(lt, firstGt + 1), selfClosing = /\/\s*>$/.test(rawOpen)
+    const attrs = xml.slice(nameEnd, selfClosing ? firstGt - 1 : firstGt).trim()
+    if (selfClosing) { out.push({ tag, start: lt, end: firstGt + 1, outerXml: rawOpen, attrs, innerXml: '', selfClosing: true }); i = firstGt + 1; continue }
+    const openP = '<' + tag, closeP = '</' + tag
+    let depth = 1, cur = firstGt + 1, innerEnd = -1, matchedEnd = -1
+    while (cur < len && depth > 0) {
+      const nl = hasSpecial ? xml.indexOf('<', cur) : (() => {
+        const no = xml.indexOf(openP, cur), nc = xml.indexOf(closeP, cur)
+        return no < 0 ? nc : nc < 0 ? no : Math.min(no, nc)
+      })()
+      if (nl < 0) break
+      if (hasSpecial) {
+        if (xml.startsWith('<!--', nl)) { const e = xml.indexOf('-->', nl + 4); cur = e < 0 ? len : e + 3; continue }
+        if (xml.startsWith('<![CDATA[', nl)) { const e = xml.indexOf(']]>', nl + 9); cur = e < 0 ? len : e + 3; continue }
+      }
+      if (xml.startsWith(openP, nl) && isTagBoundary(xml[nl + openP.length])) {
+        const gt = findTagClose(xml, nl + openP.length)
+        if (gt < 0) break
+        if (!/\/\s*>$/.test(xml.slice(nl, gt + 1))) depth += 1
+        cur = gt + 1
+      } else if (xml.startsWith(closeP, nl) && isTagBoundary(xml[nl + closeP.length])) {
+        const gt = findTagClose(xml, nl + closeP.length)
+        if (gt < 0) break
+        if (--depth === 0) { innerEnd = nl; matchedEnd = gt + 1; break }
+        cur = gt + 1
+      } else { cur = nl + 1 }
     }
-    if (xml.startsWith(openPrefix, lt) && isTagBoundary(xml[lt + openPrefix.length])) {
-      const firstGt = findTagClose(xml, lt + openPrefix.length)
-      if (firstGt < 0) break
-      const rawOpen = xml.slice(lt, firstGt + 1)
-      const selfClosing = /\/\s*>$/.test(rawOpen)
-      const attrs = xml.slice(lt + openPrefix.length, selfClosing ? firstGt - 1 : firstGt).trim()
-      if (selfClosing) {
-        out.push({
-          start: lt,
-          end: firstGt + 1,
-          outerXml: rawOpen,
-          attrs,
-          innerXml: '',
-          selfClosing: true,
-        })
-        i = firstGt + 1
-        continue
-      }
-      let depth = 1
-      let cur = firstGt + 1
-      let matchedEnd = -1
-      let innerEnd = -1
-      while (cur < len && depth > 0) {
-        const nextLt = xml.indexOf('<', cur)
-        if (nextLt < 0) break
-        if (xml.startsWith('<!--', nextLt)) {
-          const end = xml.indexOf('-->', nextLt + 4)
-          cur = end < 0 ? len : end + 3
-          continue
-        }
-        if (xml.startsWith('<![CDATA[', nextLt)) {
-          const end = xml.indexOf(']]>', nextLt + 9)
-          cur = end < 0 ? len : end + 3
-          continue
-        }
-        if (xml.startsWith(openPrefix, nextLt) && isTagBoundary(xml[nextLt + openPrefix.length])) {
-          const gt = findTagClose(xml, nextLt + openPrefix.length)
-          if (gt < 0) break
-          if (!/\/\s*>$/.test(xml.slice(nextLt, gt + 1))) depth += 1
-          cur = gt + 1
-          continue
-        }
-        if (xml.startsWith(closePrefix, nextLt) && isTagBoundary(xml[nextLt + closePrefix.length])) {
-          const gt = findTagClose(xml, nextLt + closePrefix.length)
-          if (gt < 0) break
-          depth -= 1
-          if (depth === 0) {
-            innerEnd = nextLt
-            matchedEnd = gt + 1
-            break
-          }
-          cur = gt + 1
-          continue
-        }
-        cur = nextLt + 1
-      }
-      if (matchedEnd > 0) {
-        out.push({
-          start: lt,
-          end: matchedEnd,
-          outerXml: xml.slice(lt, matchedEnd),
-          attrs,
-          innerXml: xml.slice(firstGt + 1, innerEnd),
-          selfClosing: false,
-        })
-        i = matchedEnd
-      } else {
-        i = firstGt + 1
-      }
-      continue
-    }
-    i = lt + 1
+    if (matchedEnd > 0) {
+      out.push({ tag, start: lt, end: matchedEnd, outerXml: xml.slice(lt, matchedEnd), attrs, innerXml: xml.slice(firstGt + 1, innerEnd), selfClosing: false })
+      i = matchedEnd
+    } else { i = firstGt + 1 }
   }
   return out
 }
 
-export function stripXmlRanges(xml, ranges) {
-  if (!ranges || ranges.length === 0) return xml
-  const sorted = [...ranges].sort((a, b) => a.start - b.start)
-  let out = ''
-  let cursor = 0
-  for (const r of sorted) {
-    if (r.start < cursor) continue
-    out += xml.slice(cursor, r.start)
-    cursor = r.end
-  }
-  out += xml.slice(cursor)
-  return out
-}
-
-function getXmlAttr(attrs, name) {
-  if (!attrs) return ''
-  const escaped = name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
-  const m = new RegExp(`(?:^|\\s)${escaped}=["']([^"']*)["']`).exec(attrs)
-  return m ? m[1] : ''
-}
-
-function unescapeXmlEntities(str) {
-  return String(str ?? '')
-    .replace(/&lt;/g, '<')
-    .replace(/&gt;/g, '>')
-    .replace(/&quot;/g, '"')
-    .replace(/&apos;/g, "'")
-    .replace(/&amp;/g, '&')
-}
-
-function resolvePartRelativePath(basePartPath, target) {
-  const cleanBase = String(basePartPath || '').replace(/^\/+/, '')
-  const cleanTarget = String(target || '').trim()
-  if (!cleanTarget || /^https?:|^mailto:|^file:/i.test(cleanTarget)) return null
-  if (cleanTarget.startsWith('/')) return '/' + cleanTarget.replace(/^\/+/, '')
-  const baseParts = cleanBase.split('/')
-  baseParts.pop()
-  for (const seg of cleanTarget.split('/')) {
-    if (!seg || seg === '.') continue
-    if (seg === '..') baseParts.pop()
-    else baseParts.push(seg)
-  }
-  return '/' + baseParts.join('/')
-}
-
-function relsPathForPart(partName) {
-  const norm = '/' + String(partName || '').replace(/^\/+/, '')
-  const idx = norm.lastIndexOf('/')
-  const dir = norm.slice(0, idx)
-  const file = norm.slice(idx + 1)
-  return `${dir}/_rels/${file}.rels`
-}
-
-function parseRelationshipsXml(xml) {
-  if (!xml || typeof xml !== 'string') return []
-  const rels = []
-  const re = /<Relationship\b([^>]*)\/?>/g
-  for (const m of xml.matchAll(re)) {
-    const attrs = m[1]
-    const id = getXmlAttr(attrs, 'Id')
-    const type = getXmlAttr(attrs, 'Type')
-    const target = getXmlAttr(attrs, 'Target')
-    const targetMode = getXmlAttr(attrs, 'TargetMode')
-    if (id && type && target) {
-      rels.push({ id, type, target, targetMode })
-    }
-  }
-  return rels
-}
-
-function buildRelationshipsXml(rels) {
-  const items = rels.map((r) =>
-    `<Relationship Id="${escapeXml(r.id)}" Type="${escapeXml(r.type)}" Target="${escapeXml(r.target)}"` +
-    (r.targetMode ? ` TargetMode="${escapeXml(r.targetMode)}"` : '') +
-    '/>',
-  ).join('')
-  return '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>' +
-    '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">' +
-    items +
-    '</Relationships>'
-}
-
 // ---------------------------------------------------------------------------
-// 图像解析 & 纯 JS PNG 中心安全区明暗/方差采样器
+// 纯 JS PNG 中心安全区明暗/方差采样器（提升滤波循环 + LUT + 记忆化）
 // ---------------------------------------------------------------------------
 
-function inspectRasterImageBytes(bytes) {
-  if (!bytes || bytes.length < 16) return null
-  const buf = Buffer.isBuffer(bytes) ? bytes : Buffer.from(bytes)
-  if (buf.subarray(0, 8).equals(Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]))) {
-    if (buf.length < 33 || buf.toString('ascii', 12, 16) !== 'IHDR') return null
-    const width = buf.readUInt32BE(16)
-    const height = buf.readUInt32BE(20)
-    if (!width || !height || width > 16000 || height > 16000) return null
-    return { width, height, mime: 'image/png', ext: 'png' }
-  }
-  if (buf[0] === 0xff && buf[1] === 0xd8) {
-    let offset = 2
-    let width = 0
-    let height = 0
-    while (offset + 4 < buf.length) {
-      if (buf[offset] !== 0xff) break
-      while (buf[offset] === 0xff) offset += 1
-      const marker = buf[offset++]
-      if (marker === 0xd9 || marker === 0xda) break
-      if (marker === 0x01 || (marker >= 0xd0 && marker <= 0xd7)) continue
-      const len = buf.readUInt16BE(offset)
-      if (len < 2 || offset + len > buf.length) break
-      if ([0xc0, 0xc1, 0xc2].includes(marker) && len >= 7) {
-        height = buf.readUInt16BE(offset + 3)
-        width = buf.readUInt16BE(offset + 5)
-        break
-      }
-      offset += len
-    }
-    if (!width || !height) return null
-    return { width, height, mime: 'image/jpeg', ext: 'jpg' }
-  }
-  if (buf.length >= 30 && buf.toString('ascii', 0, 4) === 'RIFF' && buf.toString('ascii', 8, 12) === 'WEBP') {
-    const chunk = buf.toString('ascii', 12, 16)
-    let width = 0
-    let height = 0
-    if (chunk === 'VP8 ' && buf.length >= 30) {
-      width = buf.readUInt16LE(26) & 0x3fff
-      height = buf.readUInt16LE(28) & 0x3fff
-    } else if (chunk === 'VP8L' && buf.length >= 25) {
-      const bits = buf.readUInt32LE(21)
-      width = (bits & 0x3fff) + 1
-      height = ((bits >> 14) & 0x3fff) + 1
-    } else if (chunk === 'VP8X' && buf.length >= 30) {
-      width = 1 + (buf[24] | (buf[25] << 8) | (buf[26] << 16))
-      height = 1 + (buf[27] | (buf[28] << 8) | (buf[29] << 16))
-    }
-    if (!width || !height) return null
-    return { width, height, mime: 'image/webp', ext: 'webp' }
-  }
-  return null
-}
-
-function paethPredictor(a, b, c) {
-  const p = a + b - c
-  const pa = Math.abs(p - a)
-  const pb = Math.abs(p - b)
-  const pc = Math.abs(p - c)
-  if (pa <= pb && pa <= pc) return a
-  if (pb <= pc) return b
-  return c
-}
-
-/**
- * 纯 JS 解码 PNG（支持 8-bit 灰度/RGB/索引调色板/RGBA 与全部 5 种滤波模式）并采样中心内容安全区的平均亮度、代表色与方差。
- */
+/** 解码 8-bit PNG（支持 5 种滤波与调色板/Alpha）并采样中心内容安全区的平均亮度、代表色与方差。 */
 export function samplePngCenterLuminance(pngBytes) {
   try {
-    const buf = Buffer.isBuffer(pngBytes) ? pngBytes : Buffer.from(pngBytes)
-    if (buf.length < 45 || !buf.subarray(0, 8).equals(Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]))) return null
-    if (buf.toString('ascii', 12, 16) !== 'IHDR') return null
-    const width = buf.readUInt32BE(16)
-    const height = buf.readUInt32BE(20)
-    const bitDepth = buf[24]
-    const colorType = buf[25]
-    const interlace = buf[28]
-    if (bitDepth !== 8 || interlace !== 0 || width <= 0 || height <= 0 || width * height > 20_000_000) return null
-
-    const bppByType = { 0: 1, 2: 3, 3: 1, 4: 2, 6: 4 }
-    const bpp = bppByType[colorType]
-    if (!bpp) return null
-
-    const idatChunks = []
-    let palette = null
-    let offset = 8
-    while (offset + 12 <= buf.length) {
-      const length = buf.readUInt32BE(offset)
-      const type = buf.toString('ascii', offset + 4, offset + 8)
-      if (offset + 12 + length > buf.length) break
-      const chunkData = buf.subarray(offset + 8, offset + 8 + length)
-      if (type === 'IDAT') idatChunks.push(chunkData)
-      else if (type === 'PLTE') palette = chunkData
-      else if (type === 'IEND') break
-      offset += 12 + length
+    if (!pngBytes || pngBytes.byteLength < 45) return null
+    const isObj = typeof pngBytes === 'object'
+    if (isObj && PNG_LUM_REF_CACHE.has(pngBytes)) {
+      const hit = PNG_LUM_REF_CACHE.get(pngBytes)
+      return hit ? { ...hit } : null
     }
-    if (idatChunks.length === 0) return null
-    if (colorType === 3 && (!palette || palette.length < 3)) return null
+    const buf = Buffer.isBuffer(pngBytes) ? pngBytes : Buffer.from(pngBytes)
+    if (buf.length < 45 || !buf.subarray(0, 8).equals(PNG_SIG) || buf.toString('ascii', 12, 16) !== 'IHDR') return null
+    const shaKey = createHash('sha256').update(buf).digest('hex')
+    if (PNG_LUM_CACHE.has(shaKey)) {
+      const hit = PNG_LUM_CACHE.get(shaKey)
+      if (isObj) PNG_LUM_REF_CACHE.set(pngBytes, hit)
+      return hit ? { ...hit } : null
+    }
 
-    const stride = width * bpp
-    const expectedLen = (stride + 1) * height
+    const width = buf.readUInt32BE(16), height = buf.readUInt32BE(20)
+    const bitDepth = buf[24], colorType = buf[25], interlace = buf[28]
+    const bpp = { 0: 1, 2: 3, 3: 1, 4: 2, 6: 4 }[colorType]
+    if (bitDepth !== 8 || interlace !== 0 || !bpp || width <= 0 || height <= 0 || width * height > 20_000_000) return null
+
+    const idats = []
+    let palette = null
+    for (let off = 8; off + 12 <= buf.length;) {
+      const len = buf.readUInt32BE(off), type = buf.toString('ascii', off + 4, off + 8)
+      if (off + 12 + len > buf.length) break
+      if (type === 'IDAT') idats.push(buf.subarray(off + 8, off + 8 + len))
+      else if (type === 'PLTE') palette = buf.subarray(off + 8, off + 8 + len)
+      else if (type === 'IEND') break
+      off += 12 + len
+    }
+    if (!idats.length || (colorType === 3 && (!palette || palette.length < 3))) return null
+
+    const stride = width * bpp, expectedLen = (stride + 1) * height
     if (expectedLen > 64 * 1024 * 1024) return null
-    const raw = inflateSync(Buffer.concat(idatChunks), { maxOutputLength: expectedLen + 65536 })
+    const raw = inflateSync(Buffer.concat(idats), { maxOutputLength: expectedLen + 65536 })
     if (raw.length < expectedLen) return null
 
-    const prev = new Uint8Array(stride)
-    const curr = new Uint8Array(stride)
-    const yStart = Math.floor(height * 0.18)
-    const yEnd = Math.max(yStart + 1, Math.floor(height * 0.82))
-    const xStart = Math.floor(width * 0.14)
-    const xEnd = Math.max(xStart + 1, Math.floor(width * 0.86))
-    const yStep = Math.max(1, Math.floor((yEnd - yStart) / 14))
-    const xStep = Math.max(1, Math.floor((xEnd - xStart) / 18))
-
+    let prev = new Uint8Array(stride), curr = new Uint8Array(stride)
+    const yStart = Math.floor(height * 0.18), yEnd = Math.max(yStart + 1, Math.floor(height * 0.82))
+    const xStart = Math.floor(width * 0.14), xEnd = Math.max(xStart + 1, Math.floor(width * 0.86))
+    const yStep = Math.max(1, Math.floor((yEnd - yStart) / 14)), xStep = Math.max(1, Math.floor((xEnd - xStart) / 18))
     const lums = []
-    let sumR = 0
-    let sumG = 0
-    let sumB = 0
-    let samples = 0
+    let sumR = 0, sumG = 0, sumB = 0, samples = 0
 
     for (let y = 0; y <= yEnd && y < height; y += 1) {
-      const rowOff = y * (stride + 1)
-      const filter = raw[rowOff]
-      for (let x = 0; x < stride; x += 1) {
-        const v = raw[rowOff + 1 + x]
-        const a = x >= bpp ? curr[x - bpp] : 0
-        const b = y > 0 ? prev[x] : 0
-        const c = (x >= bpp && y > 0) ? prev[x - bpp] : 0
-        let recon = v
-        if (filter === 1) recon = (v + a) & 0xff
-        else if (filter === 2) recon = (v + b) & 0xff
-        else if (filter === 3) recon = (v + ((a + b) >> 1)) & 0xff
-        else if (filter === 4) recon = (v + paethPredictor(a, b, c)) & 0xff
-        curr[x] = recon
-      }
+      const base = y * (stride + 1) + 1, filter = raw[base - 1]
+      if (filter === 0) {
+        curr.set(raw.subarray(base, base + stride))
+      } else if (filter === 1) {
+        for (let x = 0; x < bpp && x < stride; x += 1) curr[x] = raw[base + x]
+        for (let x = bpp; x < stride; x += 1) curr[x] = (raw[base + x] + curr[x - bpp]) & 0xff
+      } else if (filter === 2) {
+        if (y === 0) curr.set(raw.subarray(base, base + stride))
+        else for (let x = 0; x < stride; x += 1) curr[x] = (raw[base + x] + prev[x]) & 0xff
+      } else if (filter === 3) {
+        for (let x = 0; x < stride; x += 1) {
+          const a = x >= bpp ? curr[x - bpp] : 0, b = y > 0 ? prev[x] : 0
+          curr[x] = (raw[base + x] + ((a + b) >> 1)) & 0xff
+        }
+      } else if (filter === 4) {
+        for (let x = 0; x < stride; x += 1) {
+          const a = x >= bpp ? curr[x - bpp] : 0, b = y > 0 ? prev[x] : 0, c = x >= bpp && y > 0 ? prev[x - bpp] : 0
+          const p = a + b - c, pa = Math.abs(p - a), pb = Math.abs(p - b), pc = Math.abs(p - c)
+          curr[x] = (raw[base + x] + (pa <= pb && pa <= pc ? a : pb <= pc ? b : c)) & 0xff
+        }
+      } else { curr.set(raw.subarray(base, base + stride)) }
+
       if (y >= yStart && y <= yEnd && ((y - yStart) % yStep === 0)) {
         for (let px = xStart; px < xEnd; px += xStep) {
           const i = px * bpp
-          let r = 255
-          let g = 255
-          let b = 255
-          let alpha = 255
-          if (colorType === 0) {
-            r = g = b = curr[i]
-          } else if (colorType === 2) {
-            r = curr[i]; g = curr[i + 1]; b = curr[i + 2]
-          } else if (colorType === 3) {
-            const pIdx = curr[i] * 3
-            if (pIdx + 2 < palette.length) {
-              r = palette[pIdx]; g = palette[pIdx + 1]; b = palette[pIdx + 2]
-            }
-          } else if (colorType === 4) {
-            r = g = b = curr[i]; alpha = curr[i + 1]
-          } else if (colorType === 6) {
-            r = curr[i]; g = curr[i + 1]; b = curr[i + 2]; alpha = curr[i + 3]
-          }
-          // Composite transparent pixels over white
+          let r = 255, g = 255, b = 255, alpha = 255
+          if (colorType === 0) r = g = b = curr[i]
+          else if (colorType === 2) { r = curr[i]; g = curr[i + 1]; b = curr[i + 2] }
+          else if (colorType === 3) { const p = curr[i] * 3; if (p + 2 < palette.length) { r = palette[p]; g = palette[p + 1]; b = palette[p + 2] } }
+          else if (colorType === 4) { r = g = b = curr[i]; alpha = curr[i + 1] }
+          else if (colorType === 6) { r = curr[i]; g = curr[i + 1]; b = curr[i + 2]; alpha = curr[i + 3] }
           if (alpha < 255) {
-            const a01 = alpha / 255
-            r = Math.round(r * a01 + 255 * (1 - a01))
-            g = Math.round(g * a01 + 255 * (1 - a01))
-            b = Math.round(b * a01 + 255 * (1 - a01))
+            const a01 = alpha / 255, inv = 255 * (1 - a01)
+            r = Math.round(r * a01 + inv); g = Math.round(g * a01 + inv); b = Math.round(b * a01 + inv)
           }
-          const hex = '#' +
-            r.toString(16).padStart(2, '0') +
-            g.toString(16).padStart(2, '0') +
-            b.toString(16).padStart(2, '0')
-          lums.push(relativeLuminance(hex))
-          sumR += r
-          sumG += g
-          sumB += b
-          samples += 1
+          lums.push(0.2126 * SRGB_LIN_LUT[r] + 0.7152 * SRGB_LIN_LUT[g] + 0.0722 * SRGB_LIN_LUT[b])
+          sumR += r; sumG += g; sumB += b; samples += 1
         }
       }
-      prev.set(curr)
+      const tmp = prev; prev = curr; curr = tmp
     }
-
-    if (samples === 0) return null
+    if (!samples) return null
     const avgLuminance = lums.reduce((s, v) => s + v, 0) / samples
-    const variance = lums.reduce((s, v) => s + (v - avgLuminance) ** 2, 0) / samples
-    const stdLuminance = Math.sqrt(variance)
-    const avgHex = '#' +
-      Math.round(sumR / samples).toString(16).padStart(2, '0').toUpperCase() +
-      Math.round(sumG / samples).toString(16).padStart(2, '0').toUpperCase() +
-      Math.round(sumB / samples).toString(16).padStart(2, '0').toUpperCase()
-    return {
+    const stdLuminance = Math.sqrt(lums.reduce((s, v) => s + (v - avgLuminance) ** 2, 0) / samples)
+    const hex2 = (v) => Math.round(v / samples).toString(16).padStart(2, '0').toUpperCase()
+    const result = {
       avgLuminance: Number(avgLuminance.toFixed(4)),
       stdLuminance: Number(stdLuminance.toFixed(4)),
-      avgColor: avgHex,
+      avgColor: '#' + hex2(sumR) + hex2(sumG) + hex2(sumB),
       dark: avgLuminance < 0.36,
       needsScrim: stdLuminance > 0.22,
     }
-  } catch {
-    return null
-  }
+    if (PNG_LUM_CACHE.size >= 64) PNG_LUM_CACHE.delete(PNG_LUM_CACHE.keys().next().value)
+    PNG_LUM_CACHE.set(shaKey, result)
+    if (isObj) PNG_LUM_REF_CACHE.set(pngBytes, result)
+    return { ...result }
+  } catch { return null }
 }
 
 // ---------------------------------------------------------------------------
-// Theme / ColorMap 解析器（支持 <p:clrMap>、<p:clrMapOvr>、<p:bgRef>）
+// Theme / ColorMap / Fill / Xfrm / 占位符解析器
 // ---------------------------------------------------------------------------
+
+const DEFAULT_COLOR_MAP = Object.freeze({
+  bg1: 'lt1', tx1: 'dk1', bg2: 'lt2', tx2: 'dk2',
+  accent1: 'accent1', accent2: 'accent2', accent3: 'accent3', accent4: 'accent4', accent5: 'accent5', accent6: 'accent6',
+  hlink: 'hlink', folHlink: 'folHlink',
+})
 
 function parseColorMapFromXml(xml, fallbackMap = null) {
-  const base = fallbackMap ? { ...fallbackMap } : {
-    bg1: 'lt1',
-    tx1: 'dk1',
-    bg2: 'lt2',
-    tx2: 'dk2',
-    accent1: 'accent1',
-    accent2: 'accent2',
-    accent3: 'accent3',
-    accent4: 'accent4',
-    accent5: 'accent5',
-    accent6: 'accent6',
-    hlink: 'hlink',
-    folHlink: 'folHlink',
-  }
-  if (!xml) return base
-  const m = /<(?:p:clrMap|a:overrideClrMapping)\b([^>]*)\/?>/.exec(xml)
+  const base = { ...(fallbackMap || DEFAULT_COLOR_MAP) }
+  const m = xml && /<(?:p:clrMap|a:overrideClrMapping)\b([^>]*)\/?>/.exec(xml)
   if (!m) return base
-  const attrs = m[1]
-  for (const key of Object.keys(base)) {
-    const val = getXmlAttr(attrs, key)
-    if (val) base[key] = val
-  }
+  for (const key of Object.keys(base)) { const val = getXmlAttr(m[1], key); if (val) base[key] = val }
   return base
-}
-
-const SCHEME_PROP_MAP = {
-  dk1: 'dark1', lt1: 'light1', dk2: 'dark2', lt2: 'light2',
-  bg1: 'light1', tx1: 'dark1', bg2: 'light2', tx2: 'dark2',
-  dark1: 'dark1', light1: 'light1', dark2: 'dark2', light2: 'light2',
-  accent1: 'accent1', accent2: 'accent2', accent3: 'accent3',
-  accent4: 'accent4', accent5: 'accent5', accent6: 'accent6',
-  hlink: 'hyperlink', folHlink: 'followedHyperlink',
-  hyperlink: 'hyperlink', followedHyperlink: 'followedHyperlink',
-  phClr: 'accent1',
-}
-
-const PRESET_COLOR_HEX = {
-  black: '#000000', white: '#FFFFFF', navy: '#000080', darkblue: '#00008B',
-  midnightblue: '#191970', royalblue: '#4169E1', teal: '#008080', darkgreen: '#006400',
-  darkred: '#8B0000', crimson: '#DC143C', gold: '#FFD700', orange: '#FFA500',
-  gray: '#808080', lightgray: '#D3D3D3', darkslategray: '#2F4F4F', slategray: '#708090',
-}
-
-function clamp01(v) { return Math.max(0, Math.min(1, v)) }
-function srgbToLin(c) { return c <= 0.04045 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4 }
-function linToSrgb(c) { const v = clamp01(c); return v <= 0.0031308 ? v * 12.92 : 1.055 * v ** (1 / 2.4) - 0.055 }
-
-function rgbToHsl01(r, g, b) {
-  const max = Math.max(r, g, b), min = Math.min(r, g, b), l = (max + min) / 2
-  if (max === min) return [0, 0, l]
-  const d = max - min, s = l > 0.5 ? d / (2 - max - min) : d / (max + min)
-  let h
-  if (max === r) h = (g - b) / d + (g < b ? 6 : 0)
-  else if (max === g) h = (b - r) / d + 2
-  else h = (r - g) / d + 4
-  return [h / 6, s, l]
-}
-
-function hslToRgb01(h, s, l) {
-  if (s === 0) return [l, l, l]
-  const q = l < 0.5 ? l * (1 + s) : l + s - l * s, p = 2 * l - q
-  const hue = (t) => {
-    let u = t
-    if (u < 0) u += 1
-    if (u > 1) u -= 1
-    if (u < 1 / 6) return p + (q - p) * 6 * u
-    if (u < 1 / 2) return q
-    if (u < 2 / 3) return p + (q - p) * (2 / 3 - u) * 6
-    return p
-  }
-  return [hue(h + 1 / 3), hue(h), hue(h - 1 / 3)]
-}
-
-function resolveXmlColorElement(xmlFragment, themeScheme, colorMap) {
-  if (!xmlFragment || typeof xmlFragment !== 'string') return null
-  const m = /<a:(srgbClr|schemeClr|sysClr|prstClr)\b([^>]*)(?:\/>|>([\s\S]*?)<\/a:\1>)/.exec(xmlFragment)
-  if (!m) return null
-  const [, tag, attrs, inner] = m
-  const val = getXmlAttr(attrs, 'val').trim()
-  const lastClr = getXmlAttr(attrs, 'lastClr').trim()
-  let baseHex = null
-  if (tag === 'srgbClr') {
-    baseHex = normalizeHex(val, '') || null
-  } else if (tag === 'sysClr') {
-    if (lastClr && /^#?[\da-f]{6}$/i.test(lastClr)) baseHex = normalizeHex(lastClr, '') || null
-    else if (/windowtext|buttontext|menutext/i.test(val)) baseHex = '#000000'
-    else if (/window|highlighttext/i.test(val)) baseHex = '#FFFFFF'
-  } else if (tag === 'prstClr') {
-    baseHex = PRESET_COLOR_HEX[val.toLowerCase()] ?? null
-  } else if (val && themeScheme) {
-    const mapped = (colorMap && colorMap[val]) || val
-    const prop = SCHEME_PROP_MAP[mapped] || SCHEME_PROP_MAP[val] || mapped
-    const cand = themeScheme[prop]
-    if (cand && /^#?[\da-f]{6}$/i.test(String(cand))) baseHex = normalizeHex(cand, '') || null
-  }
-  if (!baseHex) return null
-  if (!inner) return baseHex
-  let r = parseInt(baseHex.slice(1, 3), 16) / 255
-  let g = parseInt(baseHex.slice(3, 5), 16) / 255
-  let b = parseInt(baseHex.slice(5, 7), 16) / 255
-  for (const mod of inner.matchAll(/<a:(lumMod|lumOff|tint|shade|satMod|satOff)\b[^>]*\bval=["'](-?\d+)["'][^>]*\/?>/g)) {
-    const kind = mod[1]
-    const ratio = Number(mod[2]) / 100000
-    if (!Number.isFinite(ratio)) continue
-    if (kind === 'tint') {
-      r = linToSrgb(srgbToLin(r) * ratio + (1 - ratio))
-      g = linToSrgb(srgbToLin(g) * ratio + (1 - ratio))
-      b = linToSrgb(srgbToLin(b) * ratio + (1 - ratio))
-    } else if (kind === 'shade') {
-      r = linToSrgb(srgbToLin(r) * ratio)
-      g = linToSrgb(srgbToLin(g) * ratio)
-      b = linToSrgb(srgbToLin(b) * ratio)
-    } else if (kind === 'lumMod' || kind === 'lumOff') {
-      const [h, s, l] = rgbToHsl01(r, g, b)
-      ;[r, g, b] = hslToRgb01(h, s, clamp01(kind === 'lumMod' ? l * ratio : l + ratio))
-    } else if (kind === 'satMod' || kind === 'satOff') {
-      const [h, s, l] = rgbToHsl01(r, g, b)
-      ;[r, g, b] = hslToRgb01(h, clamp01(kind === 'satMod' ? s * ratio : s + ratio), l)
-    }
-  }
-  const toHex = (v) => Math.round(clamp01(v) * 255).toString(16).padStart(2, '0').toUpperCase()
-  return '#' + toHex(r) + toHex(g) + toHex(b)
 }
 
 function parseThemeSchemeFromXml(themeXml) {
   const scheme = {
-    dark1: '#000000',
-    light1: '#FFFFFF',
-    dark2: '#1F2937',
-    light2: '#F3F4F6',
-    accent1: '#1D4ED8',
-    accent2: '#0EA5E9',
-    accent3: '#10B981',
-    accent4: '#F59E0B',
-    accent5: '#8B5CF6',
-    accent6: '#EF4444',
-    hyperlink: '#1D4ED8',
-    followedHyperlink: '#7C3AED',
+    dark1: '#000000', light1: '#FFFFFF', dark2: '#1F2937', light2: '#F3F4F6',
+    accent1: '#1D4ED8', accent2: '#0EA5E9', accent3: '#10B981', accent4: '#F59E0B', accent5: '#8B5CF6', accent6: '#EF4444',
+    hyperlink: '#1D4ED8', followedHyperlink: '#7C3AED',
   }
   if (!themeXml) return { scheme, bgFillStyles: [] }
-  const slotMap = {
-    dk1: 'dark1',
-    lt1: 'light1',
-    dk2: 'dark2',
-    lt2: 'light2',
-    accent1: 'accent1',
-    accent2: 'accent2',
-    accent3: 'accent3',
-    accent4: 'accent4',
-    accent5: 'accent5',
-    accent6: 'accent6',
-    hlink: 'hyperlink',
-    folHlink: 'followedHyperlink',
-  }
   const clrSchemeEl = findBalancedElements(themeXml, 'a:clrScheme')[0]
   if (clrSchemeEl) {
-    for (const [tag, prop] of Object.entries(slotMap)) {
+    for (const [tag, prop] of [['dk1', 'dark1'], ['lt1', 'light1'], ['dk2', 'dark2'], ['lt2', 'light2'], ['accent1', 'accent1'], ['accent2', 'accent2'], ['accent3', 'accent3'], ['accent4', 'accent4'], ['accent5', 'accent5'], ['accent6', 'accent6'], ['hlink', 'hyperlink'], ['folHlink', 'followedHyperlink']]) {
       const el = findBalancedElements(clrSchemeEl.innerXml, 'a:' + tag)[0]
-      if (!el) continue
-      const resolved = resolveXmlColorElement(el.innerXml, scheme, null)
+      const resolved = el && resolveXmlColorElement(el.innerXml, scheme, null)
       if (resolved) scheme[prop] = resolved
     }
   }
-  const bgFillStyles = []
   const bgLst = findBalancedElements(themeXml, 'a:bgFillStyleLst')[0]
-  if (bgLst) {
-    const re = /<a:(solidFill|gradFill|blipFill|pattFill|noFill)\b/g
-    let m
-    while ((m = re.exec(bgLst.innerXml)) !== null) {
-      const found = findBalancedElements(bgLst.innerXml.slice(m.index), 'a:' + m[1])[0]
-      if (found) {
-        bgFillStyles.push(found.outerXml)
-        re.lastIndex = m.index + found.end
-      }
-    }
-  }
+  const bgFillStyles = bgLst
+    ? scanTopLevelTags(bgLst.innerXml, new Set(['a:solidFill', 'a:gradFill', 'a:blipFill', 'a:pattFill', 'a:noFill']), '<a:').map((e) => e.outerXml)
+    : []
   return { scheme, bgFillStyles }
 }
 
-function parseColorAlpha(xmlFragment) {
-  if (!xmlFragment) return 1
-  const m = /<a:alpha\b[^>]*\bval=["'](\d+)["']/.exec(xmlFragment)
-  if (!m) return 1
-  return Math.max(0, Math.min(1, Number(m[1]) / 100000))
+const parseColorAlpha = (xml) => {
+  const m = xml && /<a:alpha\b[^>]*\bval=["'](\d+)["']/.exec(xml)
+  return m ? Math.max(0, Math.min(1, Number(m[1]) / 100000)) : 1
 }
+
+const extractPreferredBlipRId = (xml) =>
+  (xml && (/<a:blip\b[^>]*\br:embed=["']([^"']+)["']/.exec(xml)?.[1] || /<asvg:svgBlip\b[^>]*\br:embed=["']([^"']+)["']/.exec(xml)?.[1])) || ''
 
 function parseFillFromXml(containerXml, themeScheme, colorMap, relsMap, bgFillStyles = []) {
   if (!containerXml) return null
   if (/<a:noFill\b[^>]*\/>/.test(containerXml)) return { type: 'none' }
-
-  // <p:bgRef idx="1001..">
   const bgRef = findBalancedElements(containerXml, 'p:bgRef')[0]
   if (bgRef) {
     const idx = Number(getXmlAttr(bgRef.attrs, 'idx') || '0')
@@ -681,382 +285,203 @@ function parseFillFromXml(containerXml, themeScheme, colorMap, relsMap, bgFillSt
     if (idx >= 1001 && bgFillStyles[idx - 1001]) {
       const substituted = bgFillStyles[idx - 1001].replace(
         /<a:schemeClr\b[^>]*\bval=["']phClr["']([^>]*)(?:\/>|>([\s\S]*?)<\/a:schemeClr>)/g,
-        (_, restAttrs, inner) => inner !== undefined
-          ? `<a:srgbClr val="${phHex.slice(1)}"${restAttrs}>${inner}</a:srgbClr>`
-          : `<a:srgbClr val="${phHex.slice(1)}"${restAttrs}/>`,
+        (_, rest, inner) => inner !== undefined ? `<a:srgbClr val="${phHex.slice(1)}"${rest}>${inner}</a:srgbClr>` : `<a:srgbClr val="${phHex.slice(1)}"${rest}/>`,
       )
       const parsed = parseFillFromXml(substituted, themeScheme, colorMap, relsMap, [])
       if (parsed) return parsed
     }
     return { type: 'solid', color: phHex, alpha: parseColorAlpha(bgRef.innerXml) }
   }
-
   const blipFill = findBalancedElements(containerXml, 'a:blipFill')[0] || findBalancedElements(containerXml, 'p:blipFill')[0]
   if (blipFill) {
-    const rId = extractPreferredBlipRId(blipFill.outerXml)
-    const targetPath = rId ? relsMap.get(rId) : null
-    if (targetPath) {
-      const srcRectMatch = /<a:srcRect\b([^>]*)\/?>/.exec(blipFill.outerXml)
-      const crop = srcRectMatch ? {
-        l: Number(getXmlAttr(srcRectMatch[1], 'l') || 0) / 100000,
-        r: Number(getXmlAttr(srcRectMatch[1], 'r') || 0) / 100000,
-        t: Number(getXmlAttr(srcRectMatch[1], 't') || 0) / 100000,
-        b: Number(getXmlAttr(srcRectMatch[1], 'b') || 0) / 100000,
-      } : null
-      return { type: 'image', partPath: targetPath, rId, crop }
+    const rId = extractPreferredBlipRId(blipFill.outerXml), partPath = rId ? relsMap.get(rId) : null
+    if (partPath) {
+      const sr = /<a:srcRect\b([^>]*)\/?>/.exec(blipFill.outerXml)
+      const crop = sr ? { l: Number(getXmlAttr(sr[1], 'l') || 0) / 100000, r: Number(getXmlAttr(sr[1], 'r') || 0) / 100000, t: Number(getXmlAttr(sr[1], 't') || 0) / 100000, b: Number(getXmlAttr(sr[1], 'b') || 0) / 100000 } : null
+      return { type: 'image', partPath, rId, crop }
     }
   }
-
   const gradFill = findBalancedElements(containerXml, 'a:gradFill')[0]
   if (gradFill) {
     const stops = []
     for (const gs of findBalancedElements(gradFill.innerXml, 'a:gs')) {
-      const pos = Math.max(0, Math.min(100, Number(getXmlAttr(gs.attrs, 'pos') || '0') / 1000))
       const color = resolveXmlColorElement(gs.innerXml, themeScheme, colorMap)
-      if (color) stops.push({ pos, color, alpha: parseColorAlpha(gs.innerXml) })
+      if (color) stops.push({ pos: Math.max(0, Math.min(100, Number(getXmlAttr(gs.attrs, 'pos') || '0') / 1000)), color, alpha: parseColorAlpha(gs.innerXml) })
     }
     if (stops.length >= 2) {
-      const linMatch = /<a:lin\b([^>]*)\/?>/.exec(gradFill.innerXml)
-      const angleDeg = linMatch ? (Number(getXmlAttr(linMatch[1], 'ang') || '0') / 60000) % 360 : 0
-      return { type: 'gradient', angleDeg, stops }
+      const lin = /<a:lin\b([^>]*)\/?>/.exec(gradFill.innerXml)
+      return { type: 'gradient', angleDeg: lin ? (Number(getXmlAttr(lin[1], 'ang') || '0') / 60000) % 360 : 0, stops }
     }
-    if (stops.length === 1) {
-      return { type: 'solid', color: stops[0].color, alpha: stops[0].alpha }
-    }
+    if (stops.length === 1) return { type: 'solid', color: stops[0].color, alpha: stops[0].alpha }
   }
-
   const solidFill = findBalancedElements(containerXml, 'a:solidFill')[0]
-  if (solidFill) {
-    const color = resolveXmlColorElement(solidFill.innerXml, themeScheme, colorMap)
-    if (color) return { type: 'solid', color, alpha: parseColorAlpha(solidFill.innerXml) }
-  }
-  return null
-}
-
-function extractPreferredBlipRId(xml) {
-  if (!xml) return ''
-  // Prefer raster <a:blip r:embed="..."> (works across HTML img/SVG & PowerPoint/LibreOffice)
-  const m = /<a:blip\b[^>]*\br:embed=["']([^"']+)["']/.exec(xml)
-  if (m) return m[1]
-  const svgM = /<asvg:svgBlip\b[^>]*\br:embed=["']([^"']+)["']/.exec(xml)
-  return svgM ? svgM[1] : ''
+  const color = solidFill && resolveXmlColorElement(solidFill.innerXml, themeScheme, colorMap)
+  return color ? { type: 'solid', color, alpha: parseColorAlpha(solidFill.innerXml) } : null
 }
 
 function parseXfrmFromXml(xml) {
   const xfrm = findBalancedElements(xml, 'a:xfrm')[0] || findBalancedElements(xml, 'p:xfrm')[0]
   if (!xfrm) return null
-  const off = /<a:off\b([^>]*)\/?>/.exec(xfrm.innerXml)
-  const ext = /<a:ext\b([^>]*)\/?>/.exec(xfrm.innerXml)
+  const off = /<a:off\b([^>]*)\/?>/.exec(xfrm.innerXml), ext = /<a:ext\b([^>]*)\/?>/.exec(xfrm.innerXml)
   if (!off || !ext) return null
-  const x = Number(getXmlAttr(off[1], 'x'))
-  const y = Number(getXmlAttr(off[1], 'y'))
-  const w = Number(getXmlAttr(ext[1], 'cx'))
-  const h = Number(getXmlAttr(ext[1], 'cy'))
+  const x = Number(getXmlAttr(off[1], 'x')), y = Number(getXmlAttr(off[1], 'y'))
+  const w = Number(getXmlAttr(ext[1], 'cx')), h = Number(getXmlAttr(ext[1], 'cy'))
   if (![x, y, w, h].every(Number.isFinite)) return null
-  const rot = Number(getXmlAttr(xfrm.attrs, 'rot') || '0') / 60000
-  const flipH = getXmlAttr(xfrm.attrs, 'flipH') === '1'
-  const flipV = getXmlAttr(xfrm.attrs, 'flipV') === '1'
-  const chOff = /<a:chOff\b([^>]*)\/?>/.exec(xfrm.innerXml)
-  const chExt = /<a:chExt\b([^>]*)\/?>/.exec(xfrm.innerXml)
-  const ch = (chOff && chExt) ? {
-    x: Number(getXmlAttr(chOff[1], 'x')) || 0,
-    y: Number(getXmlAttr(chOff[1], 'y')) || 0,
-    w: Number(getXmlAttr(chExt[1], 'cx')) || w || 1,
-    h: Number(getXmlAttr(chExt[1], 'cy')) || h || 1,
-  } : null
-  return { x, y, w, h, rot, flipH, flipV, ch }
+  const chOff = /<a:chOff\b([^>]*)\/?>/.exec(xfrm.innerXml), chExt = /<a:chExt\b([^>]*)\/?>/.exec(xfrm.innerXml)
+  return {
+    x, y, w, h,
+    rot: Number(getXmlAttr(xfrm.attrs, 'rot') || '0') / 60000,
+    flipH: getXmlAttr(xfrm.attrs, 'flipH') === '1',
+    flipV: getXmlAttr(xfrm.attrs, 'flipV') === '1',
+    ch: chOff && chExt ? { x: Number(getXmlAttr(chOff[1], 'x')) || 0, y: Number(getXmlAttr(chOff[1], 'y')) || 0, w: Number(getXmlAttr(chExt[1], 'cx')) || w || 1, h: Number(getXmlAttr(chExt[1], 'cy')) || h || 1 } : null,
+  }
 }
 
-function parsePlaceholderTag(shapeXml) {
-  const phMatch = /<p:ph\b([^>]*)\/?>/.exec(shapeXml)
-  if (!phMatch) return null
-  const attrs = phMatch[1]
-  return {
-    type: getXmlAttr(attrs, 'type').toLowerCase(),
-    idx: getXmlAttr(attrs, 'idx'),
-  }
+const parsePlaceholderTag = (xml) => {
+  const m = /<p:ph\b([^>]*)\/?>/.exec(xml)
+  return m ? { type: getXmlAttr(m[1], 'type').toLowerCase(), idx: getXmlAttr(m[1], 'idx') } : null
 }
 
 function extractPlainTextFromShapeXml(shapeXml) {
   const txBody = findBalancedElements(shapeXml, 'p:txBody')[0]
   if (!txBody) return ''
-  const parts = []
-  for (const t of findBalancedElements(txBody.innerXml, 'a:t')) {
-    const s = unescapeXmlEntities(t.innerXml).trim()
-    if (s) parts.push(s)
-  }
-  return parts.join(' ').trim()
+  return findBalancedElements(txBody.innerXml, 'a:t').map((t) => decodeXmlEntities(t.innerXml).trim()).filter(Boolean).join(' ').trim()
 }
 
-function isPlaceholderPromptText(text) {
+const isPlaceholderPromptText = (text) => {
   const s = String(text || '').trim().toLowerCase()
-  if (!s) return true
-  return /^(?:click to (?:add|edit)|单击此处|点击(?:添加|编辑)|双击|标题|副标题|正文|页脚|footer|date|日期|<#>|‹#›|\d{1,3})$/i.test(s)
+  return !s || /^(?:click to (?:add|edit)|单击此处|点击(?:添加|编辑)|双击|标题|副标题|正文|页脚|footer|date|日期|<#>|‹#›|\d{1,3})$/i.test(s)
 }
+const hasDynamicSlideNumberField = (xml) => /<a:fld\b[^>]*\btype=["']slidenum["']/i.test(xml)
 
-function hasDynamicSlideNumberField(shapeXml) {
-  return /<a:fld\b[^>]*\btype=["']slidenum["']/i.test(shapeXml)
-}
-
-/**
- * 判断某形状元素是否是应从 slideMaster / slideLayout 中剥离的内容占位符：
- * - 标题/副标题/正文/对象/图片/表格/图表等占位符：剥离，彻底杜绝 "Click to add title" 幽灵占位框；
- * - 保留带真实企业页脚文字的 `ftr` 占位符，及含动态 `<a:fld type="slidenum">` 的 `sldNum` 占位符（在 layout 上保留）；
- * - 空的或仅提示词的 `dt` / `ftr` / `sldNum` 占位符：剥离。
- */
 function shouldStripPlaceholderElement(shapeXml, isMaster = false) {
   const ph = parsePlaceholderTag(shapeXml)
   if (!ph) return false
   if (CONTENT_PH_TYPES.has(ph.type)) return true
-  if (ph.type === 'sldnum') {
-    if (isMaster) return true
-    return !hasDynamicSlideNumberField(shapeXml)
-  }
-  if (ph.type === 'ftr') {
-    if (isMaster) return true
-    const txt = extractPlainTextFromShapeXml(shapeXml)
-    return isPlaceholderPromptText(txt)
-  }
-  if (ph.type === 'dt' || ph.type === 'hdr') {
-    if (isMaster) return true
-    const txt = extractPlainTextFromShapeXml(shapeXml)
-    return isPlaceholderPromptText(txt)
-  }
+  if (ph.type === 'sldnum') return isMaster || !hasDynamicSlideNumberField(shapeXml)
+  if (ph.type === 'ftr' || ph.type === 'dt' || ph.type === 'hdr') return isMaster || isPlaceholderPromptText(extractPlainTextFromShapeXml(shapeXml))
   return true
 }
 
 // ---------------------------------------------------------------------------
-// 4:3 等非 16:9 模板智能适配 16:9（保护角落 Logo 绝不拉伸变形）
+// 4:3 等非 16:9 模板智能适配 16:9（保护角落 Logo 绝不拉伸变形，保留出血负坐标）
 // ---------------------------------------------------------------------------
 
 function scaleBoxTo16x9(box, srcW, srcH) {
-  const sx = EMU_W / srcW
-  const sy = EMU_H / srcH
+  const sx = EMU_W / srcW, sy = EMU_H / srcH
   if (Math.abs(sx - 1) < 0.01 && Math.abs(sy - 1) < 0.01) return box
-  const sUniform = Math.min(sx, sy)
-  const isFullWidthBanner = box.w >= srcW * 0.62
-  const isFullHeightSpine = box.h >= srcH * 0.60 && box.w < srcW * 0.25
-  const isCornerSmall = box.w <= srcW * 0.35 && box.h <= srcH * 0.30
-
-  if (isFullWidthBanner) {
-    return {
-      x: Math.round(box.x * sx),
-      y: Math.round(box.y * sy),
-      w: Math.round(box.w * sx),
-      h: Math.round(box.h * sy),
-    }
+  const sU = Math.min(sx, sy)
+  if (box.w >= srcW * 0.62) return { x: Math.round(box.x * sx), y: Math.round(box.y * sy), w: Math.round(box.w * sx), h: Math.round(box.h * sy) }
+  const anchorX = (nw) => (box.x + box.w / 2 > srcW / 2 ? Math.round(EMU_W - (srcW - (box.x + box.w)) * sU - nw) : Math.round(box.x * sU))
+  if (box.h >= srcH * 0.60 && box.w < srcW * 0.25) {
+    const nw = Math.round(box.w * sU)
+    return { x: anchorX(nw), y: Math.round(box.y * sy), w: nw, h: Math.round(box.h * sy) }
   }
-  if (isFullHeightSpine) {
-    const newW = Math.round(box.w * sUniform)
-    const onRight = (box.x + box.w / 2) > srcW / 2
-    const newX = onRight
-      ? Math.round(EMU_W - (srcW - (box.x + box.w)) * sUniform - newW)
-      : Math.round(box.x * sUniform)
-    return {
-      x: newX,
-      y: Math.round(box.y * sy),
-      w: newW,
-      h: Math.round(box.h * sy),
-    }
+  if (box.w <= srcW * 0.35 && box.h <= srcH * 0.30) {
+    const nw = Math.round(box.w * sU), nh = Math.round(box.h * sU)
+    const ny = box.y + box.h / 2 > srcH / 2 ? Math.round(EMU_H - (srcH - (box.y + box.h)) * sU - nh) : Math.round(box.y * sU)
+    return { x: anchorX(nw), y: ny, w: nw, h: nh }
   }
-  if (isCornerSmall) {
-    const newW = Math.round(box.w * sUniform)
-    const newH = Math.round(box.h * sUniform)
-    const onRight = (box.x + box.w / 2) > srcW / 2
-    const onBottom = (box.y + box.h / 2) > srcH / 2
-    const newX = onRight
-      ? Math.round(EMU_W - (srcW - (box.x + box.w)) * sUniform - newW)
-      : Math.round(box.x * sUniform)
-    const newY = onBottom
-      ? Math.round(EMU_H - (srcH - (box.y + box.h)) * sUniform - newH)
-      : Math.round(box.y * sUniform)
-    return { x: newX, y: newY, w: newW, h: newH }
-  }
-  return {
-    x: Math.round(box.x * sx),
-    y: Math.round(box.y * sy),
-    w: Math.round(box.w * sx),
-    h: Math.round(box.h * sy),
-  }
+  return { x: Math.round(box.x * sx), y: Math.round(box.y * sy), w: Math.round(box.w * sx), h: Math.round(box.h * sy) }
 }
 
 function replaceFirstXfrmInShapeXml(shapeXml, nextBox) {
   const xfrm = findBalancedElements(shapeXml, 'a:xfrm')[0] || findBalancedElements(shapeXml, 'p:xfrm')[0]
   if (!xfrm) return shapeXml
-  let updated = xfrm.outerXml
-  // ST_Coordinate allows negative x/y (e.g., bled-off corporate decorative arcs/circles); only cx/cy must be >= 0
-  updated = updated.replace(/<a:off\b[^>]*(?:\/>|>[\s\S]*?<\/a:off>)/, `<a:off x="${Math.round(nextBox.x)}" y="${Math.round(nextBox.y)}"/>`)
-  updated = updated.replace(/<a:ext\b[^>]*(?:\/>|>[\s\S]*?<\/a:ext>)/, `<a:ext cx="${Math.max(0, Math.round(nextBox.w))}" cy="${Math.max(0, Math.round(nextBox.h))}"/>`)
+  const updated = xfrm.outerXml
+    .replace(/<a:off\b[^>]*(?:\/>|>[\s\S]*?<\/a:off>)/, `<a:off x="${Math.round(nextBox.x)}" y="${Math.round(nextBox.y)}"/>`)
+    .replace(/<a:ext\b[^>]*(?:\/>|>[\s\S]*?<\/a:ext>)/, `<a:ext cx="${Math.max(0, Math.round(nextBox.w))}" cy="${Math.max(0, Math.round(nextBox.h))}"/>`)
   return shapeXml.slice(0, xfrm.start) + updated + shapeXml.slice(xfrm.end)
 }
 
+const SCALE_TAGS = new Set(['p:sp', 'p:pic', 'p:cxnSp', 'p:graphicFrame', 'p:grpSp'])
 function scaleSpTreeTo16x9(xml, srcW, srcH) {
   if (Math.abs(srcW - EMU_W) < 100000 && Math.abs(srcH - EMU_H) < 100000) return xml
   const spTree = findBalancedElements(xml, 'p:spTree')[0]
   if (!spTree) return xml
   const inner = spTree.innerXml
-  const tags = ['p:sp', 'p:pic', 'p:cxnSp', 'p:graphicFrame', 'p:grpSp']
-  const items = []
-  for (const tag of tags) {
-    for (const el of findBalancedElements(inner, tag)) {
-      items.push({ ...el, tag })
-    }
-  }
-  items.sort((a, b) => a.start - b.start)
-  let rebuilt = ''
-  let cursor = 0
-  for (const item of items) {
-    if (item.start < cursor) continue
+  let rebuilt = '', cursor = 0
+  for (const item of scanTopLevelTags(inner, SCALE_TAGS, '<p:')) {
     rebuilt += inner.slice(cursor, item.start)
     const xfrm = parseXfrmFromXml(item.outerXml)
-    if (xfrm) {
-      const scaled = scaleBoxTo16x9(xfrm, srcW, srcH)
-      rebuilt += replaceFirstXfrmInShapeXml(item.outerXml, scaled)
-    } else {
-      rebuilt += item.outerXml
-    }
+    rebuilt += xfrm ? replaceFirstXfrmInShapeXml(item.outerXml, scaleBoxTo16x9(xfrm, srcW, srcH)) : item.outerXml
     cursor = item.end
   }
-  rebuilt += inner.slice(cursor)
-  const spTreeOpenEnd = spTree.outerXml.indexOf('>') + 1
-  const spTreeOpen = spTree.outerXml.slice(0, spTreeOpenEnd)
-  return xml.slice(0, spTree.start) + spTreeOpen + rebuilt + '</p:spTree>' + xml.slice(spTree.end)
+  const openEnd = spTree.outerXml.indexOf('>') + 1
+  return xml.slice(0, spTree.start) + spTree.outerXml.slice(0, openEnd) + rebuilt + inner.slice(cursor) + '</p:spTree>' + xml.slice(spTree.end)
 }
 
 // ---------------------------------------------------------------------------
-// 扁平化解析 spTree 视觉元素（用于 Plan A 1:1 SVG 编译、Logo/Footer/SafeInsets 探测）
+// 扁平化解析 spTree 视觉元素（单趟扫描，用于 Plan A SVG 编译与碰撞探测）
 // ---------------------------------------------------------------------------
+
+const VISUAL_TAGS = new Set(['p:sp', 'p:pic', 'p:cxnSp', 'p:grpSp'])
+const STRIP_TAGS = new Set(['p:sp', 'p:pic', 'p:graphicFrame', 'p:cxnSp', 'p:grpSp'])
 
 function extractVisualNodesFromSpTree(xml, { themeScheme, colorMap, relsMap, srcW, srcH, isMaster = false, excludePlaceholders = true }) {
   const spTree = findBalancedElements(xml, 'p:spTree')[0]
   if (!spTree) return []
-
   const nodes = []
-  const mapPoint = (px, py, transform) => ({
-    x: transform.ox + (px - transform.chX) * transform.sx,
-    y: transform.oy + (py - transform.chY) * transform.sy,
-  })
+  const mapPt = (px, py, tr) => ({ x: tr.ox + (px - tr.chX) * tr.sx, y: tr.oy + (py - tr.chY) * tr.sy })
 
-  const walk = (containerInner, transform, depth = 0) => {
+  const walk = (containerInner, tr, depth = 0) => {
     if (depth > 8) return
-    const entries = []
-    for (const tag of ['p:sp', 'p:pic', 'p:cxnSp', 'p:grpSp']) {
-      for (const el of findBalancedElements(containerInner, tag)) {
-        entries.push({ ...el, tag })
-      }
-    }
-    entries.sort((a, b) => a.start - b.start)
-    for (const item of entries) {
+    for (const item of scanTopLevelTags(containerInner, VISUAL_TAGS, '<p:')) {
       if (item.tag === 'p:grpSp') {
         const grpSpPr = findBalancedElements(item.innerXml, 'p:grpSpPr')[0]
         const xfrm = grpSpPr ? parseXfrmFromXml(grpSpPr.outerXml) : null
-        let childTransform = transform
-        if (xfrm && xfrm.ch && xfrm.ch.w > 0 && xfrm.ch.h > 0) {
-          const p0 = mapPoint(xfrm.x, xfrm.y, transform)
-          const gxW = xfrm.w * transform.sx
-          const gxH = xfrm.h * transform.sy
-          childTransform = {
-            ox: p0.x,
-            oy: p0.y,
-            chX: xfrm.ch.x,
-            chY: xfrm.ch.y,
-            sx: gxW / xfrm.ch.w,
-            sy: gxH / xfrm.ch.h,
-          }
+        let childTr = tr
+        if (xfrm?.ch?.w > 0 && xfrm.ch.h > 0) {
+          const p0 = mapPt(xfrm.x, xfrm.y, tr)
+          childTr = { ox: p0.x, oy: p0.y, chX: xfrm.ch.x, chY: xfrm.ch.y, sx: (xfrm.w * tr.sx) / xfrm.ch.w, sy: (xfrm.h * tr.sy) / xfrm.ch.h }
         }
-        walk(item.innerXml, childTransform, depth + 1)
+        walk(item.innerXml, childTr, depth + 1)
         continue
       }
-
       if (excludePlaceholders && shouldStripPlaceholderElement(item.outerXml, isMaster)) continue
-
       const spPr = findBalancedElements(item.innerXml, 'p:spPr')[0]
       const xfrm = spPr ? parseXfrmFromXml(spPr.outerXml) : null
       if (!xfrm) continue
-
-      const p0 = mapPoint(xfrm.x, xfrm.y, transform)
-      const rawBox = {
-        x: Math.round(p0.x),
-        y: Math.round(p0.y),
-        w: Math.round(xfrm.w * transform.sx),
-        h: Math.round(xfrm.h * transform.sy),
-      }
+      const p0 = mapPt(xfrm.x, xfrm.y, tr)
+      const rawBox = { x: Math.round(p0.x), y: Math.round(p0.y), w: Math.round(xfrm.w * tr.sx), h: Math.round(xfrm.h * tr.sy) }
       if (rawBox.w <= 0 && rawBox.h <= 0) continue
       const box = scaleBoxTo16x9(rawBox, srcW, srcH)
-
-      const cNvPrMatch = /<p:cNvPr\b([^>]*)\/?>/.exec(item.innerXml)
-      const name = cNvPrMatch ? getXmlAttr(cNvPrMatch[1], 'name') : ''
+      const cNvPrM = /<p:cNvPr\b([^>]*)\/?>/.exec(item.innerXml)
+      const name = cNvPrM ? getXmlAttr(cNvPrM[1], 'name') : ''
       const ph = parsePlaceholderTag(item.outerXml)
 
       if (item.tag === 'p:pic') {
-        const blipFill = findBalancedElements(item.innerXml, 'p:blipFill')[0] || findBalancedElements(item.innerXml, 'a:blipFill')[0]
-        const rId = blipFill ? extractPreferredBlipRId(blipFill.outerXml) : ''
+        const bf = findBalancedElements(item.innerXml, 'p:blipFill')[0] || findBalancedElements(item.innerXml, 'a:blipFill')[0]
+        const rId = bf ? extractPreferredBlipRId(bf.outerXml) : ''
         const partPath = rId ? relsMap.get(rId) : null
-        if (partPath) {
-          nodes.push({
-            kind: 'image',
-            name,
-            ph,
-            box,
-            rot: xfrm.rot || 0,
-            flipH: xfrm.flipH,
-            flipV: xfrm.flipV,
-            partPath,
-            rId,
-          })
-        }
+        if (partPath) nodes.push({ kind: 'image', name, ph, box, rot: xfrm.rot || 0, flipH: xfrm.flipH, flipV: xfrm.flipV, partPath, rId })
         continue
       }
 
       const spPrInner = spPr.innerXml
-      // Remove <a:ln> before parsing shape fill so line fill isn't confused with shape fill
       const lnEl = findBalancedElements(spPrInner, 'a:ln')[0]
-      const spPrNoLn = lnEl ? stripXmlRanges(spPrInner, [lnEl]) : spPrInner
-      const fill = parseFillFromXml(spPrNoLn, themeScheme, colorMap, relsMap)
-
+      const fill = parseFillFromXml(lnEl ? stripXmlRanges(spPrInner, [lnEl]) : spPrInner, themeScheme, colorMap, relsMap)
       let stroke = null
       if (lnEl && !/<a:noFill\b[^>]*\/>/.test(lnEl.innerXml)) {
         const lnFill = parseFillFromXml(lnEl.innerXml, themeScheme, colorMap, relsMap)
         if (lnFill?.type === 'solid') {
-          const wEmu = Number(getXmlAttr(lnEl.attrs, 'w') || '12700')
-          stroke = {
-            color: lnFill.color,
-            alpha: lnFill.alpha ?? 1,
-            widthPx: Math.max(0.75, (wEmu / EMU_PER_IN) * 96),
-          }
+          stroke = { color: lnFill.color, alpha: lnFill.alpha ?? 1, widthPx: Math.max(0.75, (Number(getXmlAttr(lnEl.attrs, 'w') || '12700') / EMU_PER_IN) * 96) }
         }
       }
-
       if (item.tag === 'p:cxnSp') {
-        if (stroke) {
-          nodes.push({
-            kind: 'line',
-            name,
-            box,
-            flipH: xfrm.flipH,
-            flipV: xfrm.flipV,
-            stroke,
-          })
-        }
+        if (stroke) nodes.push({ kind: 'line', name, box, flipH: xfrm.flipH, flipV: xfrm.flipV, stroke })
         continue
       }
 
-      const prstMatch = /<a:prstGeom\b[^>]*\bprst=["']([^"']+)["']/.exec(spPrInner)
-      const preset = prstMatch ? prstMatch[1] : 'rect'
+      const preset = /<a:prstGeom\b[^>]*\bprst=["']([^"']+)["']/.exec(spPrInner)?.[1] || 'rect'
       const text = extractPlainTextFromShapeXml(item.outerXml)
-      let textColor = null
-      let textSizePt = 11
-      let textAlign = 'l'
-      let textBold = false
-      let lInsEmu = 0
-      let rInsEmu = 0
+      let textColor = null, textSizePt = 11, textAlign = 'l', textBold = false, lInsEmu = 0, rInsEmu = 0
       if (text) {
         const txBody = findBalancedElements(item.innerXml, 'p:txBody')[0]
         if (txBody) {
-          const bodyPrMatch = /<a:bodyPr\b([^>]*)/.exec(txBody.innerXml)
-          if (bodyPrMatch) {
-            const li = Number(getXmlAttr(bodyPrMatch[1], 'lIns') || '0')
-            const ri = Number(getXmlAttr(bodyPrMatch[1], 'rIns') || '0')
+          const bpM = /<a:bodyPr\b([^>]*)/.exec(txBody.innerXml)
+          if (bpM) {
+            const li = Number(getXmlAttr(bpM[1], 'lIns') || '0'), ri = Number(getXmlAttr(bpM[1], 'rIns') || '0')
             if (Number.isFinite(li) && li > 0) lInsEmu = li
             if (Number.isFinite(ri) && ri > 0) rInsEmu = ri
           }
@@ -1068,38 +493,22 @@ function extractVisualNodesFromSpTree(xml, { themeScheme, colorMap, relsMap, src
             const tc = parseFillFromXml(rPr.innerXml, themeScheme, colorMap, relsMap)
             if (tc?.type === 'solid') textColor = tc.color
           }
-          const pPrMatch = /<a:pPr\b([^>]*)/.exec(txBody.innerXml)
-          if (pPrMatch) {
-            const algn = getXmlAttr(pPrMatch[1], 'algn')
-            if (algn) textAlign = algn
-          }
+          const pPrM = /<a:pPr\b([^>]*)/.exec(txBody.innerXml)
+          const algn = pPrM ? getXmlAttr(pPrM[1], 'algn') : ''
+          if (algn) textAlign = algn
         }
       }
-
       const hasSlideNum = hasDynamicSlideNumberField(item.outerXml)
       if ((fill && fill.type !== 'none') || stroke || (text && !isPlaceholderPromptText(text)) || hasSlideNum) {
         nodes.push({
-          kind: 'shape',
-          name,
-          ph,
-          preset,
-          box,
-          rot: xfrm.rot || 0,
-          fill: fill && fill.type !== 'none' ? fill : null,
-          stroke,
+          kind: 'shape', name, ph, preset, box, rot: xfrm.rot || 0,
+          fill: fill && fill.type !== 'none' ? fill : null, stroke,
           text: (!isPlaceholderPromptText(text) && !hasSlideNum) ? text : '',
-          textColor,
-          textSizePt,
-          textAlign,
-          textBold,
-          lInsEmu,
-          rInsEmu,
-          hasSlideNum,
+          textColor, textSizePt, textAlign, textBold, lInsEmu, rInsEmu, hasSlideNum,
         })
       }
     }
   }
-
   walk(spTree.innerXml, { ox: 0, oy: 0, chX: 0, chY: 0, sx: 1, sy: 1 }, 0)
   return nodes
 }
@@ -1108,33 +517,18 @@ function extractVisualNodesFromSpTree(xml, { themeScheme, colorMap, relsMap, src
 // Plan A: 1:1 CSP-Safe 16:9 SVG 母版编译器（带 {{asset:img-...}} 去重占位符）
 // ---------------------------------------------------------------------------
 
-function emuToSvgX(emu) {
-  return Number(((emu / EMU_W) * 1280).toFixed(2))
-}
-
-function emuToSvgY(emu) {
-  return Number(((emu / EMU_H) * 720).toFixed(2))
-}
+const emuToSvgX = (emu) => Number(((emu / EMU_W) * 1280).toFixed(2))
+const emuToSvgY = (emu) => Number(((emu / EMU_H) * 720).toFixed(2))
 
 function compileRoleMasterSvg({ bgFill, nodes, mediaByPartPath, defaultBgColor = '#FFFFFF' }) {
-  const defs = []
-  const layers = []
-  const usedAssetIds = new Set()
+  const defs = [], layers = [], usedAssetIds = new Set()
   let gradSeq = 0
-
   const resolveMediaHref = (partPath) => {
     const info = mediaByPartPath.get(partPath)
     if (!info) return ''
-    if (info.assetId) {
-      usedAssetIds.add(info.assetId)
-      return `{{asset:${info.assetId}}}`
-    }
-    if (info.dataUri && info.mime === 'image/svg+xml') {
-      return info.dataUri
-    }
-    return ''
+    if (info.assetId) { usedAssetIds.add(info.assetId); return `{{asset:${info.assetId}}}` }
+    return info.dataUri && info.mime === 'image/svg+xml' ? info.dataUri : ''
   }
-
   const pushFillAttr = (fill) => {
     if (!fill || fill.type === 'none') return 'fill="none"'
     if (fill.type === 'solid') {
@@ -1142,17 +536,11 @@ function compileRoleMasterSvg({ bgFill, nodes, mediaByPartPath, defaultBgColor =
       return `fill="${escapeXml(fill.color)}"${op}`
     }
     if (fill.type === 'gradient' && Array.isArray(fill.stops) && fill.stops.length >= 2) {
-      gradSeq += 1
-      const id = `tm_g${gradSeq}`
-      const rad = ((fill.angleDeg || 0) * Math.PI) / 180
-      const x1 = (50 - Math.cos(rad) * 50).toFixed(1)
-      const y1 = (50 - Math.sin(rad) * 50).toFixed(1)
-      const x2 = (50 + Math.cos(rad) * 50).toFixed(1)
-      const y2 = (50 + Math.sin(rad) * 50).toFixed(1)
+      const id = `tm_g${++gradSeq}`, rad = ((fill.angleDeg || 0) * Math.PI) / 180
+      const x1 = (50 - Math.cos(rad) * 50).toFixed(1), y1 = (50 - Math.sin(rad) * 50).toFixed(1)
+      const x2 = (50 + Math.cos(rad) * 50).toFixed(1), y2 = (50 + Math.sin(rad) * 50).toFixed(1)
       const stopsXml = fill.stops.map((st) =>
-        `<stop offset="${st.pos.toFixed(1)}%" stop-color="${escapeXml(st.color)}"` +
-        (st.alpha !== undefined && st.alpha < 0.999 ? ` stop-opacity="${st.alpha.toFixed(3)}"` : '') +
-        '/>',
+        `<stop offset="${st.pos.toFixed(1)}%" stop-color="${escapeXml(st.color)}"${st.alpha !== undefined && st.alpha < 0.999 ? ` stop-opacity="${st.alpha.toFixed(3)}"` : ''}/>`,
       ).join('')
       defs.push(`<linearGradient id="${id}" x1="${x1}%" y1="${y1}%" x2="${x2}%" y2="${y2}%">${stopsXml}</linearGradient>`)
       return `fill="url(#${id})"`
@@ -1160,72 +548,40 @@ function compileRoleMasterSvg({ bgFill, nodes, mediaByPartPath, defaultBgColor =
     return `fill="${escapeXml(defaultBgColor)}"`
   }
 
-  // 1. Canvas background
   if (bgFill?.type === 'image') {
     const href = resolveMediaHref(bgFill.partPath)
-    if (href) {
-      layers.push(`<rect x="0" y="0" width="1280" height="720" fill="${escapeXml(defaultBgColor)}"/>`)
-      layers.push(`<image x="0" y="0" width="1280" height="720" preserveAspectRatio="xMidYMid slice" href="${escapeXml(href)}"/>`)
-    } else {
-      layers.push(`<rect x="0" y="0" width="1280" height="720" fill="${escapeXml(defaultBgColor)}"/>`)
-    }
+    layers.push(`<rect x="0" y="0" width="1280" height="720" fill="${escapeXml(defaultBgColor)}"/>`)
+    if (href) layers.push(`<image x="0" y="0" width="1280" height="720" preserveAspectRatio="xMidYMid slice" href="${escapeXml(href)}"/>`)
   } else if (bgFill?.type === 'solid' || bgFill?.type === 'gradient') {
     layers.push(`<rect x="0" y="0" width="1280" height="720" ${pushFillAttr(bgFill)}/>`)
   } else {
     layers.push(`<rect x="0" y="0" width="1280" height="720" fill="${escapeXml(defaultBgColor)}"/>`)
   }
 
-  // 2. Master + layout shapes & images (capped at 120 visual elements for fast rendering)
   for (const node of nodes.slice(0, 120)) {
-    const x = emuToSvgX(node.box.x)
-    const y = emuToSvgY(node.box.y)
-    const w = emuToSvgX(node.box.w)
-    const h = emuToSvgY(node.box.h)
-    const rotAttr = node.rot && Math.abs(node.rot) > 0.2
-      ? ` transform="rotate(${node.rot.toFixed(1)} ${(x + w / 2).toFixed(1)} ${(y + h / 2).toFixed(1)})"`
-      : ''
-
+    const x = emuToSvgX(node.box.x), y = emuToSvgY(node.box.y), w = emuToSvgX(node.box.w), h = emuToSvgY(node.box.h)
+    const rotAttr = node.rot && Math.abs(node.rot) > 0.2 ? ` transform="rotate(${node.rot.toFixed(1)} ${(x + w / 2).toFixed(1)} ${(y + h / 2).toFixed(1)})"` : ''
     if (node.kind === 'image') {
       const href = resolveMediaHref(node.partPath)
-      if (!href || w <= 0 || h <= 0) continue
-      const isFullBg = w >= 1080 && h >= 600
-      const par = isFullBg ? 'xMidYMid slice' : 'xMidYMid meet'
-      layers.push(`<image x="${x}" y="${y}" width="${w}" height="${h}" preserveAspectRatio="${par}" href="${escapeXml(href)}"${rotAttr}/>`)
+      if (href && w > 0 && h > 0) layers.push(`<image x="${x}" y="${y}" width="${w}" height="${h}" preserveAspectRatio="${w >= 1080 && h >= 600 ? 'xMidYMid slice' : 'xMidYMid meet'}" href="${escapeXml(href)}"${rotAttr}/>`)
       continue
     }
-
     if (node.kind === 'line' && node.stroke) {
-      const x1 = node.flipH ? x + w : x
-      const y1 = node.flipV ? y + h : y
-      const x2 = node.flipH ? x : x + w
-      const y2 = node.flipV ? y : y + h
-      layers.push(
-        `<line x1="${x1.toFixed(2)}" y1="${y1.toFixed(2)}" x2="${x2.toFixed(2)}" y2="${y2.toFixed(2)}" ` +
-        `stroke="${escapeXml(node.stroke.color)}" stroke-width="${node.stroke.widthPx.toFixed(2)}"` +
-        (node.stroke.alpha < 0.999 ? ` stroke-opacity="${node.stroke.alpha.toFixed(3)}"` : '') +
-        '/>',
-      )
+      const x1 = node.flipH ? x + w : x, y1 = node.flipV ? y + h : y, x2 = node.flipH ? x : x + w, y2 = node.flipV ? y : y + h
+      layers.push(`<line x1="${x1.toFixed(2)}" y1="${y1.toFixed(2)}" x2="${x2.toFixed(2)}" y2="${y2.toFixed(2)}" stroke="${escapeXml(node.stroke.color)}" stroke-width="${node.stroke.widthPx.toFixed(2)}"${node.stroke.alpha < 0.999 ? ` stroke-opacity="${node.stroke.alpha.toFixed(3)}"` : ''}/>`)
       continue
     }
-
     if (node.kind === 'shape') {
-      const strokeAttr = node.stroke
-        ? ` stroke="${escapeXml(node.stroke.color)}" stroke-width="${node.stroke.widthPx.toFixed(2)}"` +
-          (node.stroke.alpha < 0.999 ? ` stroke-opacity="${node.stroke.alpha.toFixed(3)}"` : '')
-        : ''
+      const strokeAttr = node.stroke ? ` stroke="${escapeXml(node.stroke.color)}" stroke-width="${node.stroke.widthPx.toFixed(2)}"${node.stroke.alpha < 0.999 ? ` stroke-opacity="${node.stroke.alpha.toFixed(3)}"` : ''}` : ''
       if (node.fill?.type === 'image') {
         const href = resolveMediaHref(node.fill.partPath)
-        if (href && w > 0 && h > 0) {
-          layers.push(`<image x="${x}" y="${y}" width="${w}" height="${h}" preserveAspectRatio="xMidYMid slice" href="${escapeXml(href)}"${rotAttr}/>`)
-        }
+        if (href && w > 0 && h > 0) layers.push(`<image x="${x}" y="${y}" width="${w}" height="${h}" preserveAspectRatio="xMidYMid slice" href="${escapeXml(href)}"${rotAttr}/>`)
       } else if (node.fill || node.stroke) {
         const fillAttr = pushFillAttr(node.fill)
         if (node.preset === 'ellipse' || node.preset === 'oval') {
           layers.push(`<ellipse cx="${(x + w / 2).toFixed(2)}" cy="${(y + h / 2).toFixed(2)}" rx="${(w / 2).toFixed(2)}" ry="${(h / 2).toFixed(2)}" ${fillAttr}${strokeAttr}${rotAttr}/>`)
         } else if (node.preset === 'triangle' || node.preset === 'rtTriangle') {
-          const pts = node.preset === 'rtTriangle'
-            ? `${x},${y} ${x},${y + h} ${x + w},${y + h}`
-            : `${(x + w / 2).toFixed(2)},${y} ${x + w},${y + h} ${x},${y + h}`
+          const pts = node.preset === 'rtTriangle' ? `${x},${y} ${x},${y + h} ${x + w},${y + h}` : `${(x + w / 2).toFixed(2)},${y} ${x + w},${y + h} ${x},${y + h}`
           layers.push(`<polygon points="${pts}" ${fillAttr}${strokeAttr}${rotAttr}/>`)
         } else if (node.preset === 'line') {
           layers.push(`<line x1="${x}" y1="${y}" x2="${(x + w).toFixed(2)}" y2="${(y + h).toFixed(2)}"${strokeAttr}/>`)
@@ -1240,47 +596,85 @@ function compileRoleMasterSvg({ bgFill, nodes, mediaByPartPath, defaultBgColor =
         const lPad = node.lInsEmu > 0 ? Math.min(w * 0.4, emuToSvgX(node.lInsEmu)) : 8
         const rPad = node.rInsEmu > 0 ? Math.min(w * 0.4, emuToSvgX(node.rInsEmu)) : 8
         const tx = anchor === 'middle' ? x + w / 2 : anchor === 'end' ? x + w - rPad : x + lPad
-        const ty = y + h / 2 + fontPx * 0.35
         const tColor = node.textColor || (relativeLuminance(defaultBgColor) < 0.36 ? '#E2E8F0' : '#475569')
-        const weightAttr = node.textBold ? ' font-weight="700"' : ''
-        layers.push(
-          `<text x="${tx.toFixed(1)}" y="${ty.toFixed(1)}" text-anchor="${anchor}" fill="${escapeXml(tColor)}" ` +
-          `font-size="${fontPx}"${weightAttr} font-family="system-ui,-apple-system,sans-serif" opacity="0.92">${escapeXml(node.text.slice(0, 120))}</text>`,
-        )
+        layers.push(`<text x="${tx.toFixed(1)}" y="${(y + h / 2 + fontPx * 0.35).toFixed(1)}" text-anchor="${anchor}" fill="${escapeXml(tColor)}" font-size="${fontPx}"${node.textBold ? ' font-weight="700"' : ''} font-family="system-ui,-apple-system,sans-serif" opacity="0.92">${escapeXml(node.text.slice(0, 120))}</text>`)
       }
     }
   }
+  const svg = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1280 720" preserveAspectRatio="none" class="corp-master-svg" aria-hidden="true">${defs.length ? `<defs>${defs.join('')}</defs>` : ''}${layers.join('')}</svg>`
+  return { svgPreview: sanitizeMasterSvg(svg), svgAssetIds: [...usedAssetIds] }
+}
 
-  const svg = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1280 720" preserveAspectRatio="none" class="corp-master-svg" aria-hidden="true">` +
-    (defs.length ? `<defs>${defs.join('')}</defs>` : '') +
-    layers.join('') +
-    '</svg>'
+const SVG_DANGEROUS_BLOCKS_RE = /<(script|foreignObject|iframe|object|embed|applet|base|meta|link|form|animate|set)\b[\s\S]*?<\/\1\s*>/gi
+const SVG_DANGEROUS_TAGS_RE = /<\/?(?:script|foreignObject|iframe|object|embed|applet|base|meta|link|form|animate|set)\b[^>]*>/gi
+const SVG_EVENT_ATTR_RE = /([\s/]+)on[a-z0-9_-]*\s*=\s*(?:"[^"]*"|'[^']*'|[^\s/>]+)/gi
+const SVG_URI_ATTR_RE = /([\s/]+)(?:xlink:)?(?:href|src|action|formaction)\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s/>]+))/gi
+const SVG_STYLE_BLOCK_RE = /<style\b[^>]*>([\s\S]*?)<\/style\s*>/gi
+const SVG_INLINE_STYLE_RE = /([\s/]+)style\s*=\s*(?:"([^"]*)"|'([^']*)')/gi
 
-  return {
-    svgPreview: sanitizeMasterSvg(svg),
-    svgAssetIds: [...usedAssetIds],
-  }
+function decodeHtmlEntitiesForSecurity(str) {
+  return decodeXmlEntities(String(str ?? ''))
+    .replace(/&colon;/gi, ':')
+    .replace(/&tab;|&newline;/gi, '')
+    .replace(/[\x00-\x20\u007f]+/g, '')
+}
+
+function isSafeSvgHref(rawVal) {
+  const norm = decodeHtmlEntitiesForSecurity(rawVal)
+  if (!norm) return true
+  if (norm.startsWith('#')) return /^#[a-zA-Z0-9_.:-]+$/.test(norm)
+  if (/^\{\{asset:img-[a-f0-9]{64}\}\}$/.test(norm)) return true
+  return /^data:image\/(?:png|jpeg|jpg|webp|gif|svg\+xml);base64,[A-Za-z0-9+/=]+$/i.test(norm)
+}
+
+function sanitizeSvgCssText(css) {
+  return String(css ?? '')
+    .replace(/@import\b[^;{}]*(?:;|$)/gi, '')
+    .replace(/expression\s*\([^)]*\)/gi, '')
+    .replace(/behavior\s*:[^;{}]*(?:;|$)/gi, '')
+    .replace(/-moz-binding\s*:[^;{}]*(?:;|$)/gi, '')
+    .replace(/url\s*\(\s*(['"]?)([\s\S]*?)\1\s*\)/gi, (full, _q, target) => {
+      const cleaned = decodeHtmlEntitiesForSecurity(target)
+      return /^#[a-zA-Z0-9_.:-]+$/.test(cleaned) ? full : 'none'
+    })
 }
 
 export function sanitizeMasterSvg(svg) {
   if (typeof svg !== 'string' || !svg.trim()) return ''
   let s = svg.trim()
-  // Strip any script / foreignObject / iframe / event handlers / javascript: or external http(s) URLs (CSP strict)
-  s = s.replace(/<(script|foreignObject|iframe|object|embed)\b[\s\S]*?<\/\1>/gi, '')
-  s = s.replace(/<(script|foreignObject|iframe|object|embed)\b[^>]*\/>/gi, '')
-  s = s.replace(/\son[a-z]+\s*=\s*(?:"[^"]*"|'[^']*'|[^\s>]+)/gi, '')
-  s = s.replace(/\b(?:xlink:)?href\s*=\s*["']\s*(?:javascript:|https?:|file:)[^"']*["']/gi, '')
-  if (!/^<svg\b/i.test(s) || !/<\/svg>$/i.test(s)) return ''
-  return s
+  // Fixed-point strict CSP/XSS sanitization (CE-20): eliminates nested tags, slash-prefixed handlers,
+  // spaced closing tags, entity-obfuscated URIs, external CSS @import/url(), unclosed dangerous tags, and // protocol-relative URLs.
+  for (let pass = 0; pass < 8; pass += 1) {
+    const next = s
+      .replace(/<!--[\s\S]*?-->/g, '')
+      .replace(/<!(?:DOCTYPE|ENTITY)\b[^>]*>/gi, '')
+      .replace(SVG_DANGEROUS_BLOCKS_RE, '')
+      .replace(SVG_DANGEROUS_TAGS_RE, '')
+      .replace(SVG_EVENT_ATTR_RE, '')
+      .replace(SVG_URI_ATTR_RE, (full, _sep, dVal, sVal, uVal) => {
+        const val = dVal ?? sVal ?? uVal ?? ''
+        return isSafeSvgHref(val) ? full : ''
+      })
+      .replace(SVG_STYLE_BLOCK_RE, (_, css) => {
+        const cleanCss = sanitizeSvgCssText(css).trim()
+        return cleanCss ? `<style>${cleanCss}</style>` : ''
+      })
+      .replace(SVG_INLINE_STYLE_RE, (full, sep, dVal, sVal) => {
+        const cleanCss = sanitizeSvgCssText(dVal ?? sVal ?? '').trim()
+        return cleanCss ? `${sep}style="${escapeXml(cleanCss)}"` : ''
+      })
+      .trim()
+    if (next === s) break
+    s = next
+  }
+  return (/^<svg\b/i.test(s) && /<\/svg\s*>$/i.test(s)) ? s : ''
 }
 
 export function hydrateMasterSvg(svgPreview, assets = {}) {
   if (!svgPreview || typeof svgPreview !== 'string') return ''
   return svgPreview.replace(/\{\{asset:(img-[a-f0-9]{64})\}\}/g, (_, assetId) => {
     const data = assets?.[assetId]?.data
-    return typeof data === 'string' && /^data:image\/(png|jpeg|webp);base64,/i.test(data)
-      ? escapeXml(data)
-      : ''
+    return typeof data === 'string' && /^data:image\/(png|jpeg|webp);base64,/i.test(data) ? escapeXml(data) : ''
   })
 }
 
@@ -1289,10 +683,8 @@ export function hydrateMasterSvg(svgPreview, assets = {}) {
 // ---------------------------------------------------------------------------
 
 function scoreLayoutForRole(role, layoutMeta) {
-  const type = String(layoutMeta.type || '').toLowerCase()
-  const name = String(layoutMeta.name || '').toLowerCase()
+  const type = String(layoutMeta.type || '').toLowerCase(), name = String(layoutMeta.name || '').toLowerCase()
   let score = 0
-
   if (role === 'cover') {
     if (type === 'title') score += 100
     if (/cover|title\s*slide|封面|首页|主视觉|片头|开场/.test(name)) score += 90
@@ -1306,7 +698,6 @@ function scoreLayoutForRole(role, layoutMeta) {
     if (type === 'title') score += 15
     if (type === 'sechead' || /section|章节/.test(name)) score -= 20
   } else {
-    // content
     if (type === 'obj' || type === 'tx' || type === 'titleonly') score += 90
     if (type === 'twoobj' || type === 'objtx' || type === 'txandobj') score += 70
     if (type === 'blank') score += 55
@@ -1317,87 +708,48 @@ function scoreLayoutForRole(role, layoutMeta) {
 }
 
 function detectSafeInsetsFromLayoutAndNodes(layoutXml, masterXml, nodes, srcW, srcH) {
-  const insets = {
-    top: DEFAULT_MARGINS_IN.top,
-    right: DEFAULT_MARGINS_IN.right,
-    bottom: DEFAULT_MARGINS_IN.bottom,
-    left: DEFAULT_MARGINS_IN.left,
-  }
-
-  // 1. Resolve body/content placeholder bounds (with master placeholder fallback!)
-  const collectPlaceholders = (xml) => {
+  const insets = { ...DEFAULT_MARGINS_IN }
+  const collectPhs = (xml) => {
     const out = []
     if (!xml) return out
     for (const sp of findBalancedElements(xml, 'p:sp')) {
       const ph = parsePlaceholderTag(sp.outerXml)
       if (!ph) continue
       const spPr = findBalancedElements(sp.innerXml, 'p:spPr')[0]
-      const xfrm = spPr ? parseXfrmFromXml(spPr.outerXml) : null
-      out.push({ type: ph.type, idx: ph.idx, xfrm })
+      out.push({ type: ph.type, idx: ph.idx, xfrm: spPr ? parseXfrmFromXml(spPr.outerXml) : null })
     }
     return out
   }
-  const masterPhs = collectPlaceholders(masterXml)
-  const layoutPhs = collectPlaceholders(layoutXml)
-  const resolvedPhs = layoutPhs.map((lp) => {
+  const masterPhs = collectPhs(masterXml)
+  const resolvedPhs = collectPhs(layoutXml).map((lp) => {
     if (lp.xfrm) return lp
-    const inherited = masterPhs.find((mp) => (lp.type && mp.type === lp.type) || (lp.idx && mp.idx === lp.idx))
-    return inherited?.xfrm ? { ...lp, xfrm: inherited.xfrm } : lp
+    const inh = masterPhs.find((mp) => (lp.type && mp.type === lp.type) || (lp.idx && mp.idx === lp.idx))
+    return inh?.xfrm ? { ...lp, xfrm: inh.xfrm } : lp
   })
-
   const bodyPh = resolvedPhs.find((p) => ['body', 'obj', ''].includes(p.type) && p.xfrm && p.xfrm.w > srcW * 0.45 && p.xfrm.h > srcH * 0.30)
   const titlePh = resolvedPhs.find((p) => p.type === 'title' && p.xfrm && p.xfrm.w > srcW * 0.35)
-
   if (titlePh) {
-    const sb = scaleBoxTo16x9(titlePh.xfrm, srcW, srcH)
-    const topIn = sb.y / EMU_PER_IN
+    const topIn = scaleBoxTo16x9(titlePh.xfrm, srcW, srcH).y / EMU_PER_IN
     if (topIn > insets.top && topIn <= 1.85) insets.top = topIn
   }
   if (bodyPh) {
     const sb = scaleBoxTo16x9(bodyPh.xfrm, srcW, srcH)
-    const leftIn = sb.x / EMU_PER_IN
-    const rightIn = (EMU_W - (sb.x + sb.w)) / EMU_PER_IN
-    const bottomIn = (EMU_H - (sb.y + sb.h)) / EMU_PER_IN
+    const leftIn = sb.x / EMU_PER_IN, rightIn = (EMU_W - (sb.x + sb.w)) / EMU_PER_IN, bottomIn = (EMU_H - (sb.y + sb.h)) / EMU_PER_IN
     if (leftIn > insets.left && leftIn <= 2.15) insets.left = leftIn
     if (rightIn > insets.right && rightIn <= 2.15) insets.right = rightIn
     if (bottomIn > insets.bottom && bottomIn <= 1.35) insets.bottom = bottomIn
-    if (!titlePh) {
-      const topIn = sb.y / EMU_PER_IN
-      if (topIn > insets.top && topIn <= 1.85) insets.top = topIn
-    }
+    if (!titlePh) { const topIn = sb.y / EMU_PER_IN; if (topIn > insets.top && topIn <= 1.85) insets.top = topIn }
   }
-
-  // 2. Detect opaque decorative edge bands (header bar, footer strip, side spines) on master/layout
   for (const node of nodes) {
-    const b = node.box
-    if (!b) continue
-    const xIn = b.x / EMU_PER_IN
-    const yIn = b.y / EMU_PER_IN
-    const wIn = b.w / EMU_PER_IN
-    const hIn = b.h / EMU_PER_IN
-    const isFullCanvas = wIn >= CANVAS_IN.w * 0.85 && hIn >= CANVAS_IN.h * 0.85
-    if (isFullCanvas) continue
-    const isVisualBand = node.kind === 'image' || Boolean(node.fill) || (node.kind === 'shape' && Boolean(node.text))
-    if (!isVisualBand) continue
-
-    // Top header banner
-    if (yIn <= 0.18 && wIn >= CANVAS_IN.w * 0.55 && hIn >= 0.20 && hIn <= 1.65) {
-      insets.top = Math.max(insets.top, yIn + hIn + 0.14)
-    }
-    // Bottom footer band
-    if (yIn + hIn >= CANVAS_IN.h - 0.18 && wIn >= CANVAS_IN.w * 0.50 && hIn >= 0.18 && hIn <= 1.20) {
-      insets.bottom = Math.max(insets.bottom, (CANVAS_IN.h - yIn) + 0.12)
-    }
-    // Left vertical spine
-    if (xIn <= 0.18 && hIn >= CANVAS_IN.h * 0.55 && wIn >= 0.25 && wIn <= 2.10) {
-      insets.left = Math.max(insets.left, xIn + wIn + 0.18)
-    }
-    // Right vertical spine
-    if (xIn + wIn >= CANVAS_IN.w - 0.18 && hIn >= CANVAS_IN.h * 0.55 && wIn >= 0.25 && wIn <= 2.10) {
-      insets.right = Math.max(insets.right, (CANVAS_IN.w - xIn) + 0.18)
-    }
+    if (!node.box) continue
+    const xIn = node.box.x / EMU_PER_IN, yIn = node.box.y / EMU_PER_IN, wIn = node.box.w / EMU_PER_IN, hIn = node.box.h / EMU_PER_IN
+    if (wIn >= CANVAS_IN.w * 0.85 && hIn >= CANVAS_IN.h * 0.85) continue
+    if (!(node.kind === 'image' || node.fill || (node.kind === 'shape' && node.text))) continue
+    if (yIn <= 0.18 && wIn >= CANVAS_IN.w * 0.55 && hIn >= 0.20 && hIn <= 1.65) insets.top = Math.max(insets.top, yIn + hIn + 0.14)
+    if (yIn + hIn >= CANVAS_IN.h - 0.18 && wIn >= CANVAS_IN.w * 0.50 && hIn >= 0.18 && hIn <= 1.20) insets.bottom = Math.max(insets.bottom, (CANVAS_IN.h - yIn) + 0.12)
+    if (xIn <= 0.18 && hIn >= CANVAS_IN.h * 0.55 && wIn >= 0.25 && wIn <= 2.10) insets.left = Math.max(insets.left, xIn + wIn + 0.18)
+    if (xIn + wIn >= CANVAS_IN.w - 0.18 && hIn >= CANVAS_IN.h * 0.55 && wIn >= 0.25 && wIn <= 2.10) insets.right = Math.max(insets.right, (CANVAS_IN.w - xIn) + 0.18)
   }
-
   return {
     top: Number(Math.min(1.85, Math.max(DEFAULT_MARGINS_IN.top, insets.top)).toFixed(3)),
     right: Number(Math.min(2.20, Math.max(DEFAULT_MARGINS_IN.right, insets.right)).toFixed(3)),
@@ -1407,30 +759,14 @@ function detectSafeInsetsFromLayoutAndNodes(layoutXml, masterXml, nodes, srcW, s
 }
 
 function detectMasterChromePresence(nodes) {
-  let hasLogo = false
-  let hasFooter = false
-  let hasSlideNumber = false
+  let hasLogo = false, hasFooter = false, hasSlideNumber = false
   for (const node of nodes) {
-    const b = node.box
-    if (!b) continue
-    const xIn = b.x / EMU_PER_IN
-    const yIn = b.y / EMU_PER_IN
-    const wIn = b.w / EMU_PER_IN
-    const hIn = b.h / EMU_PER_IN
-    const isFullCanvas = wIn >= CANVAS_IN.w * 0.85 && hIn >= CANVAS_IN.h * 0.85
-    if (node.kind === 'image' && !isFullCanvas) {
-      const nearCorner = (yIn <= 1.2 || yIn + hIn >= CANVAS_IN.h - 1.2) && (xIn <= 2.4 || xIn + wIn >= CANVAS_IN.w - 2.4)
-      if (nearCorner && wIn <= 3.6 && hIn <= 1.6) hasLogo = true
-    }
-    if (node.hasSlideNum || node.ph?.type === 'sldnum') {
-      hasSlideNumber = true
-    }
-    if (node.kind === 'shape' && !isFullCanvas) {
-      const inFooterBand = yIn >= CANVAS_IN.h - 0.95 && hIn <= 0.95
-      if (inFooterBand && (node.text || node.ph?.type === 'ftr')) {
-        hasFooter = true
-      }
-    }
+    if (!node.box) continue
+    const xIn = node.box.x / EMU_PER_IN, yIn = node.box.y / EMU_PER_IN, wIn = node.box.w / EMU_PER_IN, hIn = node.box.h / EMU_PER_IN
+    const isFull = wIn >= CANVAS_IN.w * 0.85 && hIn >= CANVAS_IN.h * 0.85
+    if (node.kind === 'image' && !isFull && (yIn <= 1.2 || yIn + hIn >= CANVAS_IN.h - 1.2) && (xIn <= 2.4 || xIn + wIn >= CANVAS_IN.w - 2.4) && wIn <= 3.6 && hIn <= 1.6) hasLogo = true
+    if (node.hasSlideNum || node.ph?.type === 'sldnum') hasSlideNumber = true
+    if (node.kind === 'shape' && !isFull && yIn >= CANVAS_IN.h - 0.95 && hIn <= 0.95 && (node.text || node.ph?.type === 'ftr')) hasFooter = true
   }
   return { hasLogo, hasFooter, hasSlideNumber }
 }
@@ -1439,41 +775,25 @@ function detectMasterChromePresence(nodes) {
 // Plan B: 原生 OOXML slideMaster / slideLayout / theme 清洗与安全关系重映射
 // ---------------------------------------------------------------------------
 
-function convertDefRPrToRPr(defRPrXml) {
-  if (!defRPrXml) return ''
-  return defRPrXml
-    .replace(/^<a:defRPr\b/, '<a:rPr')
-    .replace(/<\/a:defRPr>$/, '</a:rPr>')
-}
+const convertDefRPrToRPr = (xml) => (xml ? xml.replace(/^<a:defRPr\b/, '<a:rPr').replace(/<\/a:defRPr>$/, '</a:rPr>') : '')
 
 function extractOtherStyleRPr(masterXml) {
-  if (!masterXml) return ''
-  const otherStyle = findBalancedElements(masterXml, 'p:otherStyle')[0]
-  if (!otherStyle) return ''
-  const lvl1 = findBalancedElements(otherStyle.innerXml, 'a:lvl1pPr')[0]
-  const defRPr = lvl1 ? findBalancedElements(lvl1.innerXml, 'a:defRPr')[0] : null
-  if (!defRPr) return ''
-  return convertDefRPrToRPr(defRPr.outerXml)
+  const os = masterXml && findBalancedElements(masterXml, 'p:otherStyle')[0]
+  const lvl1 = os && findBalancedElements(os.innerXml, 'a:lvl1pPr')[0]
+  const defRPr = lvl1 && findBalancedElements(lvl1.innerXml, 'a:defRPr')[0]
+  return defRPr ? convertDefRPrToRPr(defRPr.outerXml) : ''
 }
 
 function extractMasterPlaceholderMetadata(masterXml) {
-  const xfrmByType = new Map()
-  const rPrByType = new Map()
-  const pPrAlgnByType = new Map()
-  const inheritableShapes = { ftr: '', sldnum: '' }
-  if (!masterXml) return { xfrmByType, rPrByType, pPrAlgnByType, inheritableShapes }
-
-  const mTree = findBalancedElements(masterXml, 'p:spTree')[0]
+  const xfrmByType = new Map(), rPrByType = new Map(), pPrAlgnByType = new Map(), inheritableShapes = { ftr: '', sldnum: '' }
+  const mTree = masterXml && findBalancedElements(masterXml, 'p:spTree')[0]
   if (!mTree) return { xfrmByType, rPrByType, pPrAlgnByType, inheritableShapes }
-
   for (const sp of findBalancedElements(mTree.innerXml, 'p:sp')) {
     const ph = parsePlaceholderTag(sp.outerXml)
     if (!ph?.type) continue
     const spPr = findBalancedElements(sp.innerXml, 'p:spPr')[0]
-    const xfrm = spPr ? findBalancedElements(spPr.innerXml, 'a:xfrm')[0] : null
-    if (xfrm && !xfrmByType.has(ph.type)) {
-      xfrmByType.set(ph.type, xfrm.outerXml)
-    }
+    const xfrm = spPr && findBalancedElements(spPr.innerXml, 'a:xfrm')[0]
+    if (xfrm && !xfrmByType.has(ph.type)) xfrmByType.set(ph.type, xfrm.outerXml)
     const txBody = findBalancedElements(sp.innerXml, 'p:txBody')[0]
     if (txBody) {
       if (!rPrByType.has(ph.type)) {
@@ -1483,94 +803,59 @@ function extractMasterPlaceholderMetadata(masterXml) {
         else if (defRPr) rPrByType.set(ph.type, convertDefRPrToRPr(defRPr.outerXml))
       }
       if (!pPrAlgnByType.has(ph.type)) {
-        const pPrM = /<a:pPr\b([^>]*)/.exec(txBody.innerXml)
-        const algn = pPrM ? getXmlAttr(pPrM[1], 'algn') : ''
-        if (algn) pPrAlgnByType.set(ph.type, algn)
+        const algn = /<a:pPr\b([^>]*)/.exec(txBody.innerXml)?.[1]
+        const v = algn ? getXmlAttr(algn, 'algn') : ''
+        if (v) pPrAlgnByType.set(ph.type, v)
       }
     }
-    if (ph.type === 'ftr' && !inheritableShapes.ftr) {
-      const txt = extractPlainTextFromShapeXml(sp.outerXml)
-      if (!isPlaceholderPromptText(txt)) inheritableShapes.ftr = sp.outerXml
-    } else if (ph.type === 'sldnum' && !inheritableShapes.sldnum) {
-      if (hasDynamicSlideNumberField(sp.outerXml)) inheritableShapes.sldnum = sp.outerXml
-    }
+    if (ph.type === 'ftr' && !inheritableShapes.ftr && !isPlaceholderPromptText(extractPlainTextFromShapeXml(sp.outerXml))) inheritableShapes.ftr = sp.outerXml
+    else if (ph.type === 'sldnum' && !inheritableShapes.sldnum && hasDynamicSlideNumberField(sp.outerXml)) inheritableShapes.sldnum = sp.outerXml
   }
   return { xfrmByType, rPrByType, pPrAlgnByType, inheritableShapes }
 }
 
-/**
- * 严格遵循 ECMA-376 CT_ShapeProperties (`<p:spPr>`) xsd:sequence 顺序：
- * `a:xfrm` -> `a:prstGeom` / `a:custGeom` -> fill -> `a:ln` -> effects。
- * 同时正确展开带属性的自闭合 `<p:spPr bwMode="auto"/>`。
- */
 function ensurePromotedShapeSpPr(shapeXml, fallbackXfrmXml) {
   const spPr = findBalancedElements(shapeXml, 'p:spPr')[0]
   if (!spPr) {
-    if (!fallbackXfrmXml) return shapeXml
-    return shapeXml.replace(
-      /<\/p:nvSpPr>/,
-      `</p:nvSpPr><p:spPr>${fallbackXfrmXml}<a:prstGeom prst="rect"><a:avLst/></a:prstGeom><a:noFill/></p:spPr>`,
-    )
+    return fallbackXfrmXml ? shapeXml.replace(/<\/p:nvSpPr>/, `</p:nvSpPr><p:spPr>${fallbackXfrmXml}<a:prstGeom prst="rect"><a:avLst/></a:prstGeom><a:noFill/></p:spPr>`) : shapeXml
   }
   const attrsPart = spPr.attrs ? ' ' + spPr.attrs : ''
   if (spPr.selfClosing) {
-    if (!fallbackXfrmXml) return shapeXml
-    const expanded = `<p:spPr${attrsPart}>${fallbackXfrmXml}<a:prstGeom prst="rect"><a:avLst/></a:prstGeom><a:noFill/></p:spPr>`
-    return shapeXml.slice(0, spPr.start) + expanded + shapeXml.slice(spPr.end)
+    return fallbackXfrmXml ? shapeXml.slice(0, spPr.start) + `<p:spPr${attrsPart}>${fallbackXfrmXml}<a:prstGeom prst="rect"><a:avLst/></a:prstGeom><a:noFill/></p:spPr>` + shapeXml.slice(spPr.end) : shapeXml
   }
-  let inner = spPr.innerXml
-  if (!/<a:xfrm\b/.test(inner) && fallbackXfrmXml) {
-    inner = fallbackXfrmXml + inner
-  }
+  let inner = (!/<a:xfrm\b/.test(spPr.innerXml) && fallbackXfrmXml) ? fallbackXfrmXml + spPr.innerXml : spPr.innerXml
   const xfrmEl = findBalancedElements(inner, 'a:xfrm')[0]
   if (xfrmEl && !/<a:prstGeom\b/.test(inner) && !/<a:custGeom\b/.test(inner)) {
     inner = inner.slice(0, xfrmEl.end) + '<a:prstGeom prst="rect"><a:avLst/></a:prstGeom>' + inner.slice(xfrmEl.end)
   }
-  const rebuilt = `<p:spPr${attrsPart}>${inner}</p:spPr>`
-  return shapeXml.slice(0, spPr.start) + rebuilt + shapeXml.slice(spPr.end)
+  return shapeXml.slice(0, spPr.start) + `<p:spPr${attrsPart}>${inner}</p:spPr>` + shapeXml.slice(spPr.end)
 }
 
 function promotePlaceholderShapeXml(shapeXml, { phType, masterMeta, otherStyleRPr }) {
-  let promoted = shapeXml
-    .replace(/<p:ph\b[^>]*\/>/g, '')
-    .replace(/<p:ph\b[^>]*>[\s\S]*?<\/p:ph>/g, '')
-  const fallbackXfrm = masterMeta?.xfrmByType?.get(phType) || ''
-  promoted = ensurePromotedShapeSpPr(promoted, fallbackXfrm)
-
+  let promoted = ensurePromotedShapeSpPr(
+    shapeXml.replace(/<p:ph\b[^>]*\/>/g, '').replace(/<p:ph\b[^>]*>[\s\S]*?<\/p:ph>/g, ''),
+    masterMeta?.xfrmByType?.get(phType) || '',
+  )
   const fallbackRPr = masterMeta?.rPrByType?.get(phType) || otherStyleRPr || ''
   const fallbackAlgn = masterMeta?.pPrAlgnByType?.get(phType) || ''
-  if (fallbackRPr || fallbackAlgn) {
-    const txBody = findBalancedElements(promoted, 'p:txBody')[0]
-    if (txBody) {
-      let txInner = txBody.innerXml
-      if (fallbackAlgn && !/<a:pPr\b/.test(txInner)) {
-        txInner = txInner.replace(/<a:p\b([^>]*)>/, `<a:p$1><a:pPr algn="${escapeXml(fallbackAlgn)}"/>`)
-      }
-      if (fallbackRPr) {
-        // Inject inherited <a:rPr> into <a:fld> or <a:r> that lack an explicit <a:rPr>
-        for (const runTag of ['a:fld', 'a:r']) {
-          const runs = findBalancedElements(txInner, runTag)
-          if (runs.length > 0) {
-            let rebuilt = ''
-            let cur = 0
-            for (const run of runs) {
-              rebuilt += txInner.slice(cur, run.start)
-              if (!/<a:rPr\b/.test(run.innerXml) && /<a:t\b/.test(run.innerXml)) {
-                rebuilt += run.outerXml.replace(/<a:t\b/, `${fallbackRPr}<a:t`)
-              } else {
-                rebuilt += run.outerXml
-              }
-              cur = run.end
-            }
-            rebuilt += txInner.slice(cur)
-            txInner = rebuilt
-          }
+  const txBody = (fallbackRPr || fallbackAlgn) && findBalancedElements(promoted, 'p:txBody')[0]
+  if (txBody) {
+    let txInner = txBody.innerXml
+    if (fallbackAlgn && !/<a:pPr\b/.test(txInner)) txInner = txInner.replace(/<a:p\b([^>]*)>/, `<a:p$1><a:pPr algn="${escapeXml(fallbackAlgn)}"/>`)
+    if (fallbackRPr) {
+      for (const runTag of ['a:fld', 'a:r']) {
+        const runs = findBalancedElements(txInner, runTag)
+        if (!runs.length) continue
+        let rebuilt = '', cur = 0
+        for (const run of runs) {
+          rebuilt += txInner.slice(cur, run.start) + (!/<a:rPr\b/.test(run.innerXml) && /<a:t\b/.test(run.innerXml) ? run.outerXml.replace(/<a:t\b/, `${fallbackRPr}<a:t`) : run.outerXml)
+          cur = run.end
         }
+        txInner = rebuilt + txInner.slice(cur)
       }
-      if (txInner !== txBody.innerXml) {
-        const openEnd = txBody.outerXml.indexOf('>') + 1
-        promoted = promoted.slice(0, txBody.start) + txBody.outerXml.slice(0, openEnd) + txInner + '</p:txBody>' + promoted.slice(txBody.end)
-      }
+    }
+    if (txInner !== txBody.innerXml) {
+      promoted = promoted.slice(0, txBody.start) + txBody.outerXml.slice(0, txBody.outerXml.indexOf('>') + 1) + txInner + '</p:txBody>' + promoted.slice(txBody.end)
     }
   }
   return promoted
@@ -1578,235 +863,116 @@ function promotePlaceholderShapeXml(shapeXml, { phType, masterMeta, otherStyleRP
 
 function allocateNextShapeId(xml) {
   let maxId = 100
-  for (const m of xml.matchAll(/<p:cNvPr\b[^>]*\bid=["'](\d+)["']/g)) {
-    const n = Number(m[1])
-    if (Number.isFinite(n) && n > maxId) maxId = n
-  }
+  for (const m of xml.matchAll(/<p:cNvPr\b[^>]*\bid=["'](\d+)["']/g)) { const n = Number(m[1]); if (n > maxId) maxId = n }
   return maxId + 1
 }
 
 function sanitizePartRelsAndXml(xml, rawRelsXml, partPath, {
-  packagePartSet,
-  registerMedia,
-  masterIndexBySrcPath,
-  themeIndexBySrcPath,
-  isMaster = false,
-  isLayout = false,
-  stripPlaceholders = true,
-  masterXml = '',
-  layoutType = '',
-  showMasterSp = true,
-  srcW = EMU_W,
-  srcH = EMU_H,
+  packagePartSet, registerMedia, masterIndexBySrcPath, themeIndexBySrcPath,
+  isMaster = false, isLayout = false, stripPlaceholders = true, masterXml = '', layoutType = '', showMasterSp = true, srcW = EMU_W, srcH = EMU_H,
 }) {
-  const rels = parseRelationshipsXml(rawRelsXml)
-  const keptRels = []
-  const keptRIdSet = new Set()
-
-  for (const rel of rels) {
-    if (rel.targetMode && rel.targetMode.toLowerCase() === 'external') continue
+  const keptRels = [], keptRIdSet = new Set()
+  for (const rel of parseRelationshipsXml(rawRelsXml)) {
+    if (rel.targetMode?.toLowerCase() === 'external') continue
     const resolved = resolvePartRelativePath(partPath, rel.target)
     if (!resolved || !packagePartSet.has(resolved)) continue
-    if (rel.type === SAFE_REL_TYPES.SLIDE_LAYOUT && isMaster) {
-      // slideMaster -> slideLayout relationships are rebuilt cleanly from the kept role layouts
-      continue
-    }
+    if (rel.type === SAFE_REL_TYPES.SLIDE_LAYOUT && isMaster) continue
     if (rel.type === SAFE_REL_TYPES.SLIDE_MASTER && isLayout) {
       const mIdx = masterIndexBySrcPath.get(resolved)
-      if (!mIdx) continue
-      keptRels.push({ ...rel, target: `../slideMasters/slideMaster${mIdx}.xml` })
-      keptRIdSet.add(rel.id)
-      continue
-    }
-    if (rel.type === SAFE_REL_TYPES.THEME) {
+      if (mIdx) { keptRels.push({ ...rel, target: `../slideMasters/slideMaster${mIdx}.xml` }); keptRIdSet.add(rel.id) }
+    } else if (rel.type === SAFE_REL_TYPES.THEME) {
       const tIdx = themeIndexBySrcPath.get(resolved)
-      if (!tIdx) continue
-      keptRels.push({ ...rel, target: `../theme/theme${tIdx}.xml` })
-      keptRIdSet.add(rel.id)
-      continue
-    }
-    if (rel.type === SAFE_REL_TYPES.IMAGE) {
+      if (tIdx) { keptRels.push({ ...rel, target: `../theme/theme${tIdx}.xml` }); keptRIdSet.add(rel.id) }
+    } else if (rel.type === SAFE_REL_TYPES.IMAGE) {
       const reg = registerMedia(resolved)
-      if (!reg) continue
-      keptRels.push({ ...rel, target: `../media/${reg.targetName}` })
-      keptRIdSet.add(rel.id)
-      continue
+      if (reg) { keptRels.push({ ...rel, target: `../media/${reg.targetName}` }); keptRIdSet.add(rel.id) }
     }
-    // Drop OLE / ActiveX / VML / media / customXml / tags / diagrams / charts / comments / etc.
   }
 
   let cleanXml = xml
   const masterMeta = isLayout && masterXml ? extractMasterPlaceholderMetadata(masterXml) : null
   const otherStyleRPr = isLayout && masterXml ? extractOtherStyleRPr(masterXml) : ''
+  let layoutHasKeptFtr = false, layoutHasKeptSldNum = false, layoutDeclaredSldNumStub = false
 
-  // Track whether this layout already has a kept ftr / sldNum (or explicitly declared an empty stub for them)
-  let layoutHasKeptFtr = false
-  let layoutHasKeptSldNum = false
-  let layoutDeclaredSldNumStub = false
-
-  // 1. Strip content placeholders (and broken-rel shapes) cleanly using balanced scanner
   if (stripPlaceholders && (isMaster || isLayout)) {
     const spTree = findBalancedElements(cleanXml, 'p:spTree')[0]
     if (spTree) {
       const stripInContainer = (containerXml) => {
-        const ranges = []
-        const shapeEdits = []
-        for (const tag of ['p:sp', 'p:pic', 'p:graphicFrame', 'p:cxnSp']) {
-          for (const el of findBalancedElements(containerXml, tag)) {
-            let hasBrokenVisualRel = false
-            if (tag === 'p:graphicFrame') {
-              hasBrokenVisualRel = [...el.outerXml.matchAll(/\br:(?:embed|link|id)=["']([^"']+)["']/g)]
-                .some((m) => !keptRIdSet.has(m[1]))
-            } else {
-              // Check primary <a:blip> refs against keptRIdSet (catches both dropped and undeclared dangling rIds)
-              for (const bm of el.outerXml.matchAll(/<a:blip\b([^>]*)/g)) {
-                const emb = getXmlAttr(bm[1], 'r:embed')
-                const lnk = getXmlAttr(bm[1], 'r:link')
-                if ((emb && !keptRIdSet.has(emb)) || (!emb && lnk && !keptRIdSet.has(lnk))) {
-                  hasBrokenVisualRel = true
-                  break
-                }
-              }
-            }
-            const ph = tag === 'p:sp' ? parsePlaceholderTag(el.outerXml) : null
-            if (isLayout && ph?.type === 'sldnum' && !hasDynamicSlideNumberField(el.outerXml)) {
-              layoutDeclaredSldNumStub = true
-            }
-            if (hasBrokenVisualRel || shouldStripPlaceholderElement(el.outerXml, isMaster)) {
-              ranges.push({ start: el.start, end: el.end })
-            } else if (isLayout && tag === 'p:sp' && ph) {
-              // Kept layout sldNum / ftr / dt / hdr placeholder -> promote to regular layout shape
-              // with strict ECMA-376 <p:spPr> ordering and inherited master <a:xfrm> + <a:rPr>.
-              if (ph.type === 'ftr') layoutHasKeptFtr = true
-              if (ph.type === 'sldnum') layoutHasKeptSldNum = true
-              const promoted = promotePlaceholderShapeXml(el.outerXml, {
-                phType: ph.type,
-                masterMeta,
-                otherStyleRPr,
-              })
-              if (promoted !== el.outerXml) {
-                shapeEdits.push({ start: el.start, end: el.end, replacement: promoted })
-              }
+        let out = '', cur = 0, changed = false
+        for (const el of scanTopLevelTags(containerXml, STRIP_TAGS, '<p:')) {
+          out += containerXml.slice(cur, el.start)
+          cur = el.end
+          if (el.tag === 'p:grpSp') {
+            const innerCleaned = stripInContainer(el.innerXml)
+            if (innerCleaned !== el.innerXml) {
+              changed = true
+              out += el.outerXml.slice(0, el.outerXml.indexOf('>') + 1) + innerCleaned + '</p:grpSp>'
+            } else out += el.outerXml
+            continue
+          }
+          let broken = false
+          if (el.tag === 'p:graphicFrame') {
+            broken = [...el.outerXml.matchAll(/\br:(?:embed|link|id)=["']([^"']+)["']/g)].some((m) => !keptRIdSet.has(m[1]))
+          } else {
+            for (const bm of el.outerXml.matchAll(/<a:blip\b([^>]*)/g)) {
+              const emb = getXmlAttr(bm[1], 'r:embed'), lnk = getXmlAttr(bm[1], 'r:link')
+              if ((emb && !keptRIdSet.has(emb)) || (!emb && lnk && !keptRIdSet.has(lnk))) { broken = true; break }
             }
           }
+          const ph = el.tag === 'p:sp' ? parsePlaceholderTag(el.outerXml) : null
+          if (isLayout && ph?.type === 'sldnum' && !hasDynamicSlideNumberField(el.outerXml)) layoutDeclaredSldNumStub = true
+          if (broken || shouldStripPlaceholderElement(el.outerXml, isMaster)) { changed = true; continue }
+          if (isLayout && el.tag === 'p:sp' && ph) {
+            if (ph.type === 'ftr') layoutHasKeptFtr = true
+            if (ph.type === 'sldnum') layoutHasKeptSldNum = true
+            const promoted = promotePlaceholderShapeXml(el.outerXml, { phType: ph.type, masterMeta, otherStyleRPr })
+            if (promoted !== el.outerXml) changed = true
+            out += promoted
+          } else out += el.outerXml
         }
-        // Also strip broken rels or nested placeholders inside <p:grpSp>
-        const grpUpdates = []
-        for (const grp of findBalancedElements(containerXml, 'p:grpSp')) {
-          const openEnd = grp.outerXml.indexOf('>') + 1
-          const innerCleaned = stripInContainer(grp.innerXml)
-          if (innerCleaned !== grp.innerXml) {
-            grpUpdates.push({
-              start: grp.start,
-              end: grp.end,
-              replacement: grp.outerXml.slice(0, openEnd) + innerCleaned + '</p:grpSp>',
-            })
-          }
-        }
-        const allEdits = [
-          ...ranges.map((r) => ({ ...r, replacement: '' })),
-          ...shapeEdits,
-          ...grpUpdates,
-        ].sort((a, b) => a.start - b.start)
-        if (allEdits.length === 0) return containerXml
-        let out = ''
-        let cur = 0
-        for (const ed of allEdits) {
-          if (ed.start < cur) continue
-          out += containerXml.slice(cur, ed.start) + ed.replacement
-          cur = ed.end
-        }
-        out += containerXml.slice(cur)
-        return out
+        return changed ? out + containerXml.slice(cur) : containerXml
       }
-
-      const openEnd = spTree.outerXml.indexOf('>') + 1
       let cleanedInner = stripInContainer(spTree.innerXml)
-
-      // Inherit real company footer / dynamic slide number defined ONLY on slideMaster when layout inherits master shapes
       if (isLayout && showMasterSp && masterMeta) {
-        const inheritedToAppend = []
+        const inherited = []
         let nextSpId = allocateNextShapeId(cleanXml)
         if (!layoutHasKeptFtr && masterMeta.inheritableShapes.ftr) {
-          const promotedFtr = promotePlaceholderShapeXml(masterMeta.inheritableShapes.ftr, {
-            phType: 'ftr',
-            masterMeta,
-            otherStyleRPr,
-          }).replace(/(<p:cNvPr\b[^>]*\bid=["'])\d+(["'])/, `$1${nextSpId++}$2`)
-          inheritedToAppend.push(promotedFtr)
+          inherited.push(promotePlaceholderShapeXml(masterMeta.inheritableShapes.ftr, { phType: 'ftr', masterMeta, otherStyleRPr }).replace(/(<p:cNvPr\b[^>]*\bid=["'])\d+(["'])/, `$1${nextSpId++}$2`))
         }
-        const allowInheritedSldNum = layoutType.toLowerCase() !== 'title' || layoutDeclaredSldNumStub
-        if (!layoutHasKeptSldNum && allowInheritedSldNum && masterMeta.inheritableShapes.sldnum) {
-          const promotedNum = promotePlaceholderShapeXml(masterMeta.inheritableShapes.sldnum, {
-            phType: 'sldnum',
-            masterMeta,
-            otherStyleRPr,
-          }).replace(/(<p:cNvPr\b[^>]*\bid=["'])\d+(["'])/, `$1${nextSpId++}$2`)
-          inheritedToAppend.push(promotedNum)
+        if (!layoutHasKeptSldNum && (layoutType.toLowerCase() !== 'title' || layoutDeclaredSldNumStub) && masterMeta.inheritableShapes.sldnum) {
+          inherited.push(promotePlaceholderShapeXml(masterMeta.inheritableShapes.sldnum, { phType: 'sldnum', masterMeta, otherStyleRPr }).replace(/(<p:cNvPr\b[^>]*\bid=["'])\d+(["'])/, `$1${nextSpId++}$2`))
         }
-        if (inheritedToAppend.length > 0) {
-          cleanedInner += inheritedToAppend.join('')
-        }
+        if (inherited.length) cleanedInner += inherited.join('')
       }
-
-      cleanXml = cleanXml.slice(0, spTree.start) + spTree.outerXml.slice(0, openEnd) + cleanedInner + '</p:spTree>' + cleanXml.slice(spTree.end)
+      cleanXml = cleanXml.slice(0, spTree.start) + spTree.outerXml.slice(0, spTree.outerXml.indexOf('>') + 1) + cleanedInner + '</p:spTree>' + cleanXml.slice(spTree.end)
     }
   }
 
-  // 2. Strip <p:timing>, <p:transition>, <p:hf>, <p:custDataLst> (tags), and <p:controls> (ActiveX)
   if (isMaster || isLayout) {
     for (const tag of ['p:timing', 'p:transition', 'p:hf', 'p:custDataLst', 'p:controls']) {
       const els = findBalancedElements(cleanXml, tag)
       if (els.length) cleanXml = stripXmlRanges(cleanXml, els)
     }
   }
-
-  // 3. Strip ANY remaining references to non-kept (dropped or undeclared dangling) relationship IDs
-  // 3a. Remove <a:ext> / <p:ext> extension blocks referencing unkept rIds (e.g., dropped <asvg:svgBlip r:embed="..."/>)
   for (const extTag of ['a:ext', 'p:ext']) {
-    const badExts = findBalancedElements(cleanXml, extTag).filter((el) =>
-      [...el.outerXml.matchAll(/\br:(?:embed|link|id)=["']([^"']+)["']/g)].some((m) => !keptRIdSet.has(m[1])),
-    )
+    const badExts = findBalancedElements(cleanXml, extTag).filter((el) => [...el.outerXml.matchAll(/\br:(?:embed|link|id)=["']([^"']+)["']/g)].some((m) => !keptRIdSet.has(m[1])))
     if (badExts.length) cleanXml = stripXmlRanges(cleanXml, badExts)
   }
-  // 3b. Remove <p:bg> if its <a:blip> references an unkept rId
   const bgEl = findBalancedElements(cleanXml, 'p:bg')[0]
   if (bgEl) {
-    let bgBroken = false
     for (const bm of bgEl.outerXml.matchAll(/<a:blip\b([^>]*)/g)) {
-      const emb = getXmlAttr(bm[1], 'r:embed')
-      const lnk = getXmlAttr(bm[1], 'r:link')
-      if ((emb && !keptRIdSet.has(emb)) || (!emb && lnk && !keptRIdSet.has(lnk))) {
-        bgBroken = true
-        break
-      }
+      const emb = getXmlAttr(bm[1], 'r:embed'), lnk = getXmlAttr(bm[1], 'r:link')
+      if ((emb && !keptRIdSet.has(emb)) || (!emb && lnk && !keptRIdSet.has(lnk))) { cleanXml = stripXmlRanges(cleanXml, [bgEl]); break }
     }
-    if (bgBroken) cleanXml = stripXmlRanges(cleanXml, [bgEl])
   }
-  // 3c. Remove dangling r:link attributes (external images)
-  cleanXml = cleanXml.replace(/\s+r:link=(["'])([^"']+)\1/g, (full, _q, rid) => (keptRIdSet.has(rid) ? full : ''))
-  // 3d. Remove <a:hlinkClick>, <a:hlinkHover>, <p:oleObj>, <p:control> referencing any unkept/dangling rId
-  cleanXml = cleanXml.replace(/<a:(hlinkClick|hlinkHover)\b([^>]*)(?:\/>|>([\s\S]*?)<\/a:\1>)/g, (full, _tag, attrs) => {
-    const rid = getXmlAttr(attrs, 'r:id')
-    return (!rid || keptRIdSet.has(rid)) ? full : ''
-  })
-  cleanXml = cleanXml.replace(/<p:(oleObj|control)\b([^>]*)(?:\/>|>([\s\S]*?)<\/p:\1>)/g, (full, _tag, attrs) => {
-    const rid = getXmlAttr(attrs, 'r:id')
-    return (!rid || keptRIdSet.has(rid)) ? full : ''
-  })
-  // 3e. Clean up empty <a:extLst/> or <a:extLst></a:extLst> left behind if all extensions were stripped
-  cleanXml = cleanXml.replace(/<a:extLst>\s*<\/a:extLst>/g, '')
+  cleanXml = cleanXml
+    .replace(/\s+r:link=(["'])([^"']+)\1/g, (full, _q, rid) => (keptRIdSet.has(rid) ? full : ''))
+    .replace(/<a:(hlinkClick|hlinkHover)\b([^>]*)(?:\/>|>([\s\S]*?)<\/a:\1>)/g, (full, _t, attrs) => { const rid = getXmlAttr(attrs, 'r:id'); return !rid || keptRIdSet.has(rid) ? full : '' })
+    .replace(/<p:(oleObj|control)\b([^>]*)(?:\/>|>([\s\S]*?)<\/p:\1>)/g, (full, _t, attrs) => { const rid = getXmlAttr(attrs, 'r:id'); return !rid || keptRIdSet.has(rid) ? full : '' })
+    .replace(/<a:extLst>\s*<\/a:extLst>/g, '')
 
-  // 4. Scale 4:3 / non-16:9 shapes to 16:9 while preserving corner logo aspect ratios
-  if (isMaster || isLayout) {
-    cleanXml = scaleSpTreeTo16x9(cleanXml, srcW, srcH)
-  }
-
-  // 5. Ensure layout has preserve="1" so PowerPoint never auto-deletes unused layouts
-  if (isLayout && !/\bpreserve=["']1["']/.test(cleanXml.slice(0, 400))) {
-    cleanXml = cleanXml.replace(/<p:sldLayout\b/, '<p:sldLayout preserve="1"')
-  }
-
+  if (isMaster || isLayout) cleanXml = scaleSpTreeTo16x9(cleanXml, srcW, srcH)
+  if (isLayout && !/\bpreserve=["']1["']/.test(cleanXml.slice(0, 400))) cleanXml = cleanXml.replace(/<p:sldLayout\b/, '<p:sldLayout preserve="1"')
   return { xml: cleanXml, keptRels, keptRIdSet }
 }
 
@@ -1820,125 +986,69 @@ function allocateNextRId(usedRIds) {
 
 function ensureMissingXmlNamespacesOnRoot(targetXml, sourceXml, fragmentXml, rootTag) {
   if (!fragmentXml || !sourceXml) return targetXml
-  const srcRootOpen = new RegExp(`<${rootTag === 'p:sldLayout' ? 'p:sld' : rootTag}\\b([^>]*)>`).exec(sourceXml)
-  const tgtRootOpen = new RegExp(`<${rootTag}\\b([^>]*)>`).exec(targetXml)
-  if (!srcRootOpen || !tgtRootOpen) return targetXml
-
-  const usedPrefixes = new Set()
-  for (const m of fragmentXml.matchAll(/<\/?([a-zA-Z_][\w.-]*):/g)) {
-    usedPrefixes.add(m[1])
-  }
-  const missingDecls = []
+  const srcOpen = new RegExp(`<${rootTag === 'p:sldLayout' ? 'p:sld' : rootTag}\\b([^>]*)>`).exec(sourceXml)
+  const tgtOpen = new RegExp(`<${rootTag}\\b([^>]*)>`).exec(targetXml)
+  if (!srcOpen || !tgtOpen) return targetXml
+  const usedPrefixes = new Set([...fragmentXml.matchAll(/<\/?([a-zA-Z_][\w.-]*):/g)].map((m) => m[1]))
+  const missing = []
   for (const prefix of usedPrefixes) {
-    if (['a', 'p', 'r', 'xml'].includes(prefix)) continue
-    if (new RegExp(`\\bxmlns:${prefix}=`).test(tgtRootOpen[1])) continue
-    const uri = getXmlAttr(srcRootOpen[1], `xmlns:${prefix}`)
-    if (uri) missingDecls.push(` xmlns:${prefix}="${escapeXml(uri)}"`)
+    if (['a', 'p', 'r', 'xml'].includes(prefix) || new RegExp(`\\bxmlns:${prefix}=`).test(tgtOpen[1])) continue
+    const uri = getXmlAttr(srcOpen[1], `xmlns:${prefix}`)
+    if (uri) missing.push(` xmlns:${prefix}="${escapeXml(uri)}"`)
   }
-  if (missingDecls.length === 0) return targetXml
-  return targetXml.replace(new RegExp(`(<${rootTag}\\b)`), `$1${missingDecls.join('')}`)
+  return missing.length ? targetXml.replace(new RegExp(`(<${rootTag}\\b)`), `$1${missing.join('')}`) : targetXml
 }
 
-/**
- * 若企业模板把封面/内容背景直接贴在示例页（slide-level `<p:bg>` 或满幅 `<p:pic>`）而非 `slideLayout` 上，
- * 自动将其提升注入到对应角色的移植 `slideLayout` XML + rels 中（原子单次 rId 重映射 + 剥离外链 + 补齐命名空间声明）。
- */
-function promoteSlideBackgroundIntoLayout({
-  layoutXml,
-  layoutRels,
-  slideXml,
-  slidePartPath,
-  slideRelsMap,
-  registerMedia,
-  srcW,
-  srcH,
-}) {
-  if (!slideXml) return { xml: layoutXml, rels: layoutRels, promoted: false }
-  const usedRIds = new Set(layoutRels.map((r) => r.id))
-  const nextRels = [...layoutRels]
+function injectOrReplaceBgXml(layoutXml, bgXml) {
+  const existing = findBalancedElements(layoutXml, 'p:bg')[0]
+  if (existing) return layoutXml.slice(0, existing.start) + bgXml + layoutXml.slice(existing.end)
+  const cSldIdx = layoutXml.indexOf('<p:cSld')
+  const cSldGt = cSldIdx >= 0 ? findTagClose(layoutXml, cSldIdx) : -1
+  return cSldGt >= 0 ? layoutXml.slice(0, cSldGt + 1) + bgXml + layoutXml.slice(cSldGt + 1) : layoutXml
+}
 
-  // Case A: slide-level <p:bg>
+function promoteSlideBackgroundIntoLayout({ layoutXml, layoutRels, slideXml, slideRelsMap, registerMedia, srcW, srcH }) {
+  if (!slideXml) return { xml: layoutXml, rels: layoutRels, promoted: false }
+  const usedRIds = new Set(layoutRels.map((r) => r.id)), nextRels = [...layoutRels]
+
   const slideBg = findBalancedElements(slideXml, 'p:bg')[0]
   if (slideBg) {
-    let bgXml = slideBg.outerXml
-    // Strip any external r:link attributes from slide background blips
-    bgXml = bgXml.replace(/\s+r:link=(["'])[^"']*\1/g, '')
-    // Strip any <a:ext> containing an unresolvable svgBlip before validating primary embeds
-    const badExts = findBalancedElements(bgXml, 'a:ext').filter((extEl) => {
-      const embeds = [...extEl.outerXml.matchAll(/\br:embed=["']([^"']+)["']/g)]
-      return embeds.some((m) => {
-        const mediaPath = slideRelsMap.get(m[1])
-        return !mediaPath || !registerMedia(mediaPath)
-      })
-    })
+    let bgXml = slideBg.outerXml.replace(/\s+r:link=(["'])[^"']*\1/g, '')
+    const badExts = findBalancedElements(bgXml, 'a:ext').filter((extEl) =>
+      [...extEl.outerXml.matchAll(/\br:embed=["']([^"']+)["']/g)].some((m) => { const p = slideRelsMap.get(m[1]); return !p || !registerMedia(p) }),
+    )
     if (badExts.length) bgXml = stripXmlRanges(bgXml, badExts).replace(/<a:extLst>\s*<\/a:extLst>/g, '')
-
-    // Atomic single-pass rId remapping (prevents sequential rId2->rId3 then rId3->rId4 clobbering!)
     let ok = true
     const ridMap = new Map()
     for (const m of bgXml.matchAll(/\br:embed=["']([^"']+)["']/g)) {
       const oldRid = m[1]
       if (ridMap.has(oldRid)) continue
-      const mediaPath = slideRelsMap.get(oldRid)
-      const reg = mediaPath ? registerMedia(mediaPath) : null
-      if (!reg) {
-        ok = false
-        break
-      }
+      const reg = slideRelsMap.get(oldRid) ? registerMedia(slideRelsMap.get(oldRid)) : null
+      if (!reg) { ok = false; break }
       const newRid = allocateNextRId(usedRIds)
       nextRels.push({ id: newRid, type: SAFE_REL_TYPES.IMAGE, target: `../media/${reg.targetName}` })
       ridMap.set(oldRid, newRid)
     }
     if (ok) {
-      if (ridMap.size > 0) {
-        bgXml = bgXml.replace(/\br:embed=(["'])([^"']+)\1/g, (full, _q, oldRid) =>
-          ridMap.has(oldRid) ? `r:embed="${ridMap.get(oldRid)}"` : full,
-        )
-      }
-      let nextXml = ensureMissingXmlNamespacesOnRoot(layoutXml, slideXml, bgXml, 'p:sldLayout')
-      const existingBg = findBalancedElements(nextXml, 'p:bg')[0]
-      if (existingBg) {
-        nextXml = nextXml.slice(0, existingBg.start) + bgXml + nextXml.slice(existingBg.end)
-      } else {
-        const cSldIdx = nextXml.indexOf('<p:cSld')
-        const cSldGt = cSldIdx >= 0 ? findTagClose(nextXml, cSldIdx) : -1
-        if (cSldGt >= 0) {
-          nextXml = nextXml.slice(0, cSldGt + 1) + bgXml + nextXml.slice(cSldGt + 1)
-        }
-      }
-      return { xml: nextXml, rels: nextRels, promoted: true }
+      if (ridMap.size) bgXml = bgXml.replace(/\br:embed=(["'])([^"']+)\1/g, (f, _q, id) => (ridMap.has(id) ? `r:embed="${ridMap.get(id)}"` : f))
+      return { xml: injectOrReplaceBgXml(ensureMissingXmlNamespacesOnRoot(layoutXml, slideXml, bgXml, 'p:sldLayout'), bgXml), rels: nextRels, promoted: true }
     }
   }
 
-  // Case B: full-bleed background <p:pic> on slide (>= 85% width & height)
   const spTree = findBalancedElements(slideXml, 'p:spTree')[0]
   if (spTree) {
     for (const pic of findBalancedElements(spTree.innerXml, 'p:pic')) {
-      const spPr = findBalancedElements(pic.innerXml, 'p:spPr')[0]
-      const xfrm = spPr ? parseXfrmFromXml(spPr.outerXml) : null
+      const xfrm = parseXfrmFromXml(findBalancedElements(pic.innerXml, 'p:spPr')[0]?.outerXml || '')
       if (!xfrm || xfrm.w < srcW * 0.85 || xfrm.h < srcH * 0.85) continue
-      const rId = extractPreferredBlipRId(pic.outerXml)
-      const mediaPath = rId ? slideRelsMap.get(rId) : null
+      const mediaPath = slideRelsMap.get(extractPreferredBlipRId(pic.outerXml))
       const reg = mediaPath ? registerMedia(mediaPath) : null
       if (!reg) continue
       const newRid = allocateNextRId(usedRIds)
       nextRels.push({ id: newRid, type: SAFE_REL_TYPES.IMAGE, target: `../media/${reg.targetName}` })
       const bgXml = `<p:bg><p:bgPr><a:blipFill dpi="0" rotWithShape="1"><a:blip r:embed="${newRid}"/><a:stretch><a:fillRect/></a:stretch></a:blipFill><a:effectLst/></p:bgPr></p:bg>`
-      let nextXml = layoutXml
-      const existingBg = findBalancedElements(nextXml, 'p:bg')[0]
-      if (existingBg) {
-        nextXml = nextXml.slice(0, existingBg.start) + bgXml + nextXml.slice(existingBg.end)
-      } else {
-        const cSldIdx = nextXml.indexOf('<p:cSld')
-        const cSldGt = cSldIdx >= 0 ? findTagClose(nextXml, cSldIdx) : -1
-        if (cSldGt >= 0) {
-          nextXml = nextXml.slice(0, cSldGt + 1) + bgXml + nextXml.slice(cSldGt + 1)
-        }
-      }
-      return { xml: nextXml, rels: nextRels, promoted: true }
+      return { xml: injectOrReplaceBgXml(layoutXml, bgXml), rels: nextRels, promoted: true }
     }
   }
-
   return { xml: layoutXml, rels: layoutRels, promoted: false }
 }
 
@@ -3090,7 +2200,7 @@ export function adaptThemeForMasterSurface(baseTheme, roleSpec) {
     ? (isDark ? '#0A1120' : '#F8FAFC')
     : (!isDark && relativeLuminance(rawBg) < 0.45)
       ? '#F8FAFC'
-      : (isDark && relativeLuminance(rawBg) > 0.35)
+      : (isDark && relativeLuminance(rawBg) > 0.16)
         ? '#0F172A'
         : rawBg
   const baseTk = baseTheme.tokens || {}
@@ -3248,7 +2358,7 @@ export function computeSafeZoneTransform(safeInsets) {
   const extraLeft = Math.max(0, s.left - DEFAULT_MARGINS_IN.left)
   const extraRight = Math.max(0, s.right - DEFAULT_MARGINS_IN.right)
 
-  if (extraTop < 0.04 && extraBottom < 0.04 && extraLeft < 0.04 && extraRight < 0.04) {
+  if (extraTop < 1e-6 && extraBottom < 1e-6 && extraLeft < 1e-6 && extraRight < 1e-6) {
     return { active: false, scaleX: 1, scaleY: 1, minScale: 1, safeInsets: s }
   }
 
@@ -3278,16 +2388,38 @@ export function computeSafeZoneTransform(safeInsets) {
 }
 
 export function mapBoxToSafeZone(boxIn, safeInsets) {
+  if (!boxIn) return boxIn
   const tr = computeSafeZoneTransform(safeInsets)
-  if (!tr.active || !boxIn) return boxIn
   const isFullBleed = boxIn.x <= 0.05 && boxIn.y <= 0.05 && boxIn.w >= CANVAS_IN.w - 0.1 && boxIn.h >= CANVAS_IN.h - 0.1
   if (isFullBleed) return boxIn
-  return {
-    x: Number((tr.dstLeft + (boxIn.x - tr.srcLeft) * tr.scaleX).toFixed(4)),
-    y: Number((tr.dstTop + (boxIn.y - tr.srcTop) * tr.scaleY).toFixed(4)),
-    w: Number(Math.max(0.05, boxIn.w * tr.scaleX).toFixed(4)),
-    h: Number(Math.max(0.05, boxIn.h * tr.scaleY).toFixed(4)),
-  }
+
+  const s = tr.safeInsets
+  const minDim = 0.05
+  const boundLeft = tr.active ? s.left : 0
+  const boundTop = tr.active ? s.top : 0
+  const boundRight = tr.active ? CANVAS_IN.w - s.right : CANVAS_IN.w
+  const boundBottom = tr.active ? CANVAS_IN.h - s.bottom : CANVAS_IN.h
+
+  const inX = Number.isFinite(boxIn.x) ? boxIn.x : boundLeft
+  const inY = Number.isFinite(boxIn.y) ? boxIn.y : boundTop
+  const inW = Number.isFinite(boxIn.w) && boxIn.w > 0 ? boxIn.w : minDim
+  const inH = Number.isFinite(boxIn.h) && boxIn.h > 0 ? boxIn.h : minDim
+
+  const rawX = tr.active ? tr.dstLeft + (inX - tr.srcLeft) * tr.scaleX : inX
+  const rawY = tr.active ? tr.dstTop + (inY - tr.srcTop) * tr.scaleY : inY
+  const rawW = tr.active ? Math.max(minDim, inW * tr.scaleX) : inW
+  const rawH = tr.active ? Math.max(minDim, inH * tr.scaleY) : inH
+
+  const x = Math.max(boundLeft, Math.min(boundRight - minDim, rawX))
+  const y = Math.max(boundTop, Math.min(boundBottom - minDim, rawY))
+  const w = Math.max(minDim, Math.min(boundRight - x, rawX + rawW - x))
+  const h = Math.max(minDim, Math.min(boundBottom - y, rawY + rawH - y))
+
+  const rx = Number(x.toFixed(4))
+  const ry = Number(y.toFixed(4))
+  const rw = Math.max(0.01, Math.floor(Math.min(w, boundRight - rx) * 10000) / 10000)
+  const rh = Math.max(0.01, Math.floor(Math.min(h, boundBottom - ry) * 10000) / 10000)
+  return { x: rx, y: ry, w: rw, h: rh }
 }
 
 /**
@@ -3757,11 +2889,8 @@ function assertStrictWellFormedXml(xml, label, expectedRoot = '') {
       i = end + 2
       continue
     }
-    if (xml.startsWith('<!DOCTYPE', lt)) {
-      const end = findTagClose(xml, lt + 9)
-      if (end < 0) throw new Error(`${label} DOCTYPE 未闭合`)
-      i = end + 1
-      continue
+    if (/^<!(?:DOCTYPE|ENTITY)\b/i.test(xml.slice(lt, lt + 16))) {
+      throw new Error(`${label} 禁止包含 DOCTYPE/ENTITY 声明（安全拦截 XXE/DTD 向量）`)
     }
 
     const gt = findTagClose(xml, lt + 1)

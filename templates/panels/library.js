@@ -5,18 +5,16 @@ function ProjectLibrary({ items, scope = 'projects', language = 'zh', searchText
   const [query, setQuery] = React.useState(saved?.query || '');
   const [order, setOrder] = React.useState(saved?.order || 'updated');
   const controlId = React.useId();
-  const normalize = text => String(text ?? '').normalize('NFKC').toLocaleLowerCase(language);
-  const words = normalize(query).trim().split(/\s+/).filter(Boolean);
+  const norm = text => String(text ?? '').normalize('NFKC').toLocaleLowerCase(language);
+  const words = norm(query).trim().split(/\s+/).filter(Boolean);
   const collator = new Intl.Collator(language, { numeric: true, sensitivity: 'base' });
-  const timestamp = row => { const value = Date.parse(updatedAt(row)); return Number.isFinite(value) ? value : 0; };
-  const visible = items.filter(row => words.every(word => normalize(searchText(row)).includes(word))).sort((a, b) => {
+  const ts = row => { const v = Date.parse(updatedAt(row)); return Number.isFinite(v) ? v : 0; };
+  const visible = items.filter(row => words.every(w => norm(searchText(row)).includes(w))).sort((a, b) => {
     const tie = collator.compare(String(a.title || ''), String(b.title || '')) || String(a.id).localeCompare(String(b.id));
-    return order === 'title' ? tie : (order === 'oldest' ? timestamp(a) - timestamp(b) : timestamp(b) - timestamp(a)) || tie;
+    return order === 'title' ? tie : (order === 'oldest' ? ts(a) - ts(b) : ts(b) - ts(a)) || tie;
   });
-  function change(nextQuery, nextOrder) {
-    projectLibraryPreferences.set(scope, { query: nextQuery, order: nextOrder });
-    setQuery(nextQuery); setOrder(nextOrder);
-  }
+  const change = (q, o) => { projectLibraryPreferences.set(scope, { query: q, order: o }); setQuery(q); setOrder(o); };
+  const orders = [['updated', '最近更新', 'Recently updated'], ['oldest', '最早更新', 'Oldest updated'], ['title', '标题', 'Title']];
   return h('section', { className: 'project-library', 'aria-label': t('工程查找', 'Find projects') },
     h('style', null, PROJECT_LIBRARY_CSS),
     h('div', { className: 'project-library-controls' },
@@ -25,9 +23,7 @@ function ProjectLibrary({ items, scope = 'projects', language = 'zh', searchText
           onChange: e => change(e.target.value, order), onKeyDown: e => { if (e.key === 'Escape' && query) { e.preventDefault(); e.stopPropagation(); change('', order); } } })),
       h('label', { htmlFor: controlId + '-order' }, t('排序', 'Sort by'),
         h('select', { id: controlId + '-order', value: order, onChange: e => change(query, e.target.value) },
-          h('option', { value: 'updated' }, t('最近更新', 'Recently updated')),
-          h('option', { value: 'oldest' }, t('最早更新', 'Oldest updated')),
-          h('option', { value: 'title' }, t('标题', 'Title')))),
+          orders.map(([v, zh, en]) => h('option', { key: v, value: v }, t(zh, en))))),
       query ? h(W.Button, { variant: 'ghost', icon: 'close', onClick: () => change('', order) }, t('清空搜索', 'Clear search')) : null),
     h('p', { className: 'w-muted project-library-count', role: 'status', 'aria-live': 'polite' },
       t('显示 ', 'Showing ') + visible.length + ' / ' + items.length + t(' 个工程', ' projects')),

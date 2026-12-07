@@ -21,6 +21,12 @@ export declare function createPptExecutors(config: ResolvedPptConfig, loadEngine
     create(rawArgs: unknown, exec?: PptExecution): Promise<PptCreateResult>;
     absorb(rawArgs: unknown, exec?: PptExecution): Promise<PptAbsorbResult>;
     templates(rawArgs: unknown, exec?: PptExecution): Promise<{
+        artDirector?: Record<string, unknown> | undefined;
+        directorPrompt?: unknown;
+        exemplars?: import("./types.js").PptExemplarSummary[] | undefined;
+        ok: boolean;
+        templates: unknown[];
+    } | {
         fewShotSlides?: any[] | undefined;
         researchPlan: Record<string, unknown>;
         planMarkdown: string;
@@ -38,17 +44,11 @@ export declare function createPptExecutors(config: ResolvedPptConfig, loadEngine
         exemplars?: import("./types.js").PptExemplarSummary[] | undefined;
         ok: boolean;
         templates: unknown[];
-    } | {
-        artDirector?: Record<string, unknown> | undefined;
-        directorPrompt?: unknown;
-        exemplars?: import("./types.js").PptExemplarSummary[] | undefined;
-        ok: boolean;
-        templates: unknown[];
     }>;
-    edit(rawArgs: unknown, exec?: PptExecution): Promise<PptCreateResult>;
-    undo(rawArgs: unknown, exec?: PptExecution): Promise<PptCreateResult>;
-    check(rawArgs: unknown, exec?: PptExecution): Promise<import("./types.js").PptQualityResult | import("./types.js").PptCheckResult>;
-    render(rawArgs: unknown, exec?: PptExecution): Promise<import("./types.js").PptRenderResult>;
+    edit: (rawArgs: unknown, exec?: PptExecution) => Promise<any>;
+    undo: (rawArgs: unknown, exec?: PptExecution) => Promise<any>;
+    check: (rawArgs: unknown, exec?: PptExecution) => Promise<any>;
+    render: (rawArgs: unknown, exec?: PptExecution) => Promise<any>;
     data(rawArgs: unknown, exec?: PptExecution): Promise<PptCreateResult | Record<string, any>>;
     importPptx(rawArgs: unknown, exec?: PptExecution): Promise<PptCreateResult>;
     fromOffice(rawArgs: unknown, exec?: PptExecution): Promise<PptCreateResult | LatexInspection>;

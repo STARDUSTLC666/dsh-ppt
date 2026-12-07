@@ -3,39 +3,15 @@ import type { PptConfig } from './types.js'
 export const PPT_OUTPUT_DIR_ENV = 'DSH_PPT_OUTPUT_DIR'
 export const DEFAULT_MAX_SLIDES = 60
 export const ALLOWED_THEME_IDS = [
-  'swiss',
-  'velvet',
-  'data',
-  'soft',
-  'bold',
-  'consulting',
-  'cobalt-cream',
-  'exec-jilan',
-  'exec-palace',
-  'academic',
-  'editorial-forest',
-  'cartesian',
-  'course-sage',
-  'linear-dark',
-  'keynote-light',
-  'financial-ft',
-  'medical-clean',
-  'luxury-noir',
-  'bcg-emerald',
-  'economist-brief',
-  'venture-daylight',
-  'stripe-craft',
-  'aurora-stage',
-  'obsidian-amber',
+  'swiss', 'velvet', 'data', 'soft', 'bold', 'consulting', 'cobalt-cream', 'exec-jilan',
+  'exec-palace', 'academic', 'editorial-forest', 'cartesian', 'course-sage', 'linear-dark',
+  'keynote-light', 'financial-ft', 'medical-clean', 'luxury-noir', 'bcg-emerald',
+  'economist-brief', 'venture-daylight', 'stripe-craft', 'aurora-stage', 'obsidian-amber',
 ] as const
 
 export const ALLOWED_CHROME_STYLES = [
-  'consulting-classic',
-  'keynote-spatial',
-  'editorial-folio',
-  'saas-bento',
-  'academic-minimal',
-  'gov-ceremonial',
+  'consulting-classic', 'keynote-spatial', 'editorial-folio',
+  'saas-bento', 'academic-minimal', 'gov-ceremonial',
 ] as const
 
 export interface ResolvedPptConfig {
@@ -51,23 +27,16 @@ export function resolvePptConfig(config: PptConfig | undefined | null): Resolved
     throw new Error('dsh-ppt 配置必须是对象。')
   }
   const raw = config ?? {}
-  if (raw.outputDir !== undefined && typeof raw.outputDir !== 'string') {
-    throw new Error('outputDir 必须是字符串。')
+  for (const key of ['outputDir', 'defaultTheme', 'defaultLang'] as const) {
+    if (raw[key] !== undefined && typeof raw[key] !== 'string') throw new Error(`${key} 必须是字符串。`)
   }
-  if (raw.defaultTheme !== undefined && typeof raw.defaultTheme !== 'string') {
-    throw new Error('defaultTheme 必须是字符串。')
-  }
-  if (raw.defaultLang !== undefined && typeof raw.defaultLang !== 'string') {
-    throw new Error('defaultLang 必须是字符串。')
-  }
-  const outputDir = (typeof raw.outputDir === 'string' ? raw.outputDir : '').trim()
-    || (process.env[PPT_OUTPUT_DIR_ENV] ?? '').trim()
-  const defaultTheme = (typeof raw.defaultTheme === 'string' ? raw.defaultTheme : '').trim()
-  const defaultLang = (typeof raw.defaultLang === 'string' ? raw.defaultLang : '').trim()
-  if (defaultTheme !== '' && defaultTheme !== 'auto' && !(ALLOWED_THEME_IDS as readonly string[]).includes(defaultTheme)) {
+  const outputDir = (raw.outputDir ?? '').trim() || (process.env[PPT_OUTPUT_DIR_ENV] ?? '').trim()
+  const defaultTheme = (raw.defaultTheme ?? '').trim()
+  const defaultLang = (raw.defaultLang ?? '').trim()
+  if (defaultTheme && defaultTheme !== 'auto' && !(ALLOWED_THEME_IDS as readonly string[]).includes(defaultTheme)) {
     throw new Error('defaultTheme 只支持 auto 或内置主题（' + ALLOWED_THEME_IDS.join(' / ') + '）。')
   }
-  if (defaultLang !== '' && defaultLang !== 'zh' && defaultLang !== 'en' && defaultLang !== 'bilingual') {
+  if (defaultLang && !['zh', 'en', 'bilingual'].includes(defaultLang)) {
     throw new Error('defaultLang 只支持 zh / en / bilingual。')
   }
   let maxSlides = DEFAULT_MAX_SLIDES
@@ -77,16 +46,10 @@ export function resolvePptConfig(config: PptConfig | undefined | null): Resolved
     }
     maxSlides = raw.maxSlides
   }
-  return {
-    outputDir,
-    maxSlides,
-    defaultTheme,
-    defaultLang,
-  }
+  return { outputDir, maxSlides, defaultTheme, defaultLang }
 }
 
 export function clampInt(value: unknown, fallback: number, min: number, max: number): number {
   const n = typeof value === 'number' ? Math.trunc(value) : fallback
-  if (!Number.isFinite(n)) return fallback
-  return Math.min(max, Math.max(min, n))
+  return Number.isFinite(n) ? Math.min(max, Math.max(min, n)) : fallback
 }

@@ -32,6 +32,8 @@ export declare class PptWorkbench {
     private readonly customTrashPath?;
     private readonly renders;
     constructor(options?: Options);
+    private decksDir;
+    private tombstone;
     private collectProjectArtifacts;
     private trashTargets;
     private catalog;
@@ -43,6 +45,7 @@ export declare class PptWorkbench {
     private view;
     private revision;
     private themeId;
+    private themeOrAuto;
     private brandPatch;
     private templateMasterAssetsPatch;
     private itemsPatch;
@@ -50,6 +53,7 @@ export declare class PptWorkbench {
     private pptxBytes;
     private officeBytes;
     private flagshipDemoSlides;
+    private buildExportArtifact;
     action(body: Record<string, unknown>, signal?: AbortSignal): Promise<unknown>;
     fetchDownload(request: Request): Promise<Response>;
     fetch(request: Request): Promise<Response>;

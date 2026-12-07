@@ -4,6 +4,16 @@ export type PptChromeStyle = 'consulting-classic' | 'keynote-spatial' | 'editori
 export type PptCardMaterial = 'solid' | 'frameless' | 'glass' | 'editorial-rule';
 export type PptIconMode = 'off' | 'explicit' | 'auto';
 export type PptTasteRecipeId = 'mckinsey-partner' | 'apple-keynote-dark' | 'apple-keynote-light' | 'swiss-editorial' | 'linear-craft' | 'ft-data-journal' | 'nature-academic' | 'oriental-zen';
+export type PptPersonaId = 'auto' | 'consulting' | 'tech-pitch' | 'academic' | 'gov-exec' | 'education' | 'editorial';
+export type PptLanguage = 'zh' | 'en' | 'bilingual';
+export type PptTableStyle = 'consulting' | 'booktabs' | 'minimal' | 'banded' | 'harvey';
+export type PptTemplateMasterMode = 'native-master' | 'overlay';
+export type PptExportKind = 'xlsx' | 'docx' | 'qa-prep' | 'memo' | 'social-carousel' | 'subtitles' | 'handout' | 'one-pager' | 'i18n';
+export type PptMotionProfile = 'subtle' | 'executive' | 'keynote';
+export type PptSlideTransition = 'fade' | 'push' | 'wipe' | 'cover' | 'cut' | 'none';
+export type PptCitationStyle = 'gb-t-7714' | 'apa' | 'mla' | 'chicago';
+export type PptSlideLayout = 'cover' | 'agenda' | 'section' | 'bullets' | 'statement' | 'quote' | 'kpi' | 'cards' | 'comparison' | 'matrix' | 'process' | 'callout' | 'gantt' | 'architecture' | 'harvey' | 'tam' | 'org' | 'marimekko' | 'sankey' | 'swot' | 'table' | 'closing' | 'image' | 'image-left' | 'image-right' | 'chart' | 'chart-split' | 'gallery' | 'waterfall' | 'flywheel' | 'bento' | 'pillars' | 'exec-summary' | 'timeline' | 'steps' | 'layers' | 'funnel' | 'chevron' | 'value-chain' | 'issue-action' | 'before-after' | 'matrix-2x2' | 'kpi-grid' | 'scorecard' | 'formula-callout' | 'takeaways' | 'gallery-grid' | 'ablation-compare' | 'roadmap' | 'swimlane' | 'team' | 'mermaid' | 'flowchart' | 'sequence' | 'map' | 'world-map' | 'china-map' | 'geo-map' | 'isometric' | 'iso-stack' | 'iso-layers' | '3d-stack' | 'iso-pillars' | 'issue-tree' | 'mece' | 'logic-tree' | 'treemap' | 'rect-map' | 'budget-map' | 'gauge' | 'bullet-chart' | 'okr-gauge' | 'pricing' | 'tiers' | 'packages';
+export type PptTemplateId = 'weekly' | 'defense' | 'project' | 'pitch' | 'consulting' | 'keynote' | 'gov-report' | 'workshop' | 'architecture-review' | 'financial-earnings' | 'medical-case' | 'postmortem' | 'marketing-campaign' | 'promotion-review' | 'legal-compliance' | 'creative-lookbook' | 'quarterly-okr' | 'product-prd' | 'vc-daylight' | 'industry-research';
 export interface PptTasteRecipe {
     id: string;
     name: string;
@@ -33,11 +43,6 @@ export interface PptTasteRecipe {
     sourceFile?: string;
     absorbedAt?: string;
 }
-export type PptPersonaId = 'auto' | 'consulting' | 'tech-pitch' | 'academic' | 'gov-exec' | 'education' | 'editorial';
-export type PptLanguage = 'zh' | 'en' | 'bilingual';
-export type PptSlideLayout = 'cover' | 'agenda' | 'section' | 'bullets' | 'statement' | 'quote' | 'kpi' | 'cards' | 'comparison' | 'matrix' | 'process' | 'callout' | 'gantt' | 'architecture' | 'harvey' | 'tam' | 'org' | 'marimekko' | 'sankey' | 'swot' | 'table' | 'closing' | 'image' | 'image-left' | 'image-right' | 'chart' | 'chart-split' | 'gallery' | 'waterfall' | 'flywheel' | 'bento' | 'pillars' | 'exec-summary' | 'timeline' | 'steps' | 'layers' | 'funnel' | 'chevron' | 'value-chain' | 'issue-action' | 'before-after' | 'matrix-2x2' | 'kpi-grid' | 'scorecard' | 'formula-callout' | 'takeaways' | 'gallery-grid' | 'ablation-compare' | 'roadmap' | 'swimlane' | 'team' | 'mermaid' | 'flowchart' | 'sequence' | 'map' | 'world-map' | 'china-map' | 'geo-map' | 'isometric' | 'iso-stack' | 'iso-layers' | '3d-stack' | 'iso-pillars' | 'issue-tree' | 'mece' | 'logic-tree' | 'treemap' | 'rect-map' | 'budget-map' | 'gauge' | 'bullet-chart' | 'okr-gauge' | 'pricing' | 'tiers' | 'packages';
-export type PptTemplateId = 'weekly' | 'defense' | 'project' | 'pitch' | 'consulting' | 'keynote' | 'gov-report' | 'workshop' | 'architecture-review' | 'financial-earnings' | 'medical-case' | 'postmortem' | 'marketing-campaign' | 'promotion-review' | 'legal-compliance' | 'creative-lookbook' | 'quarterly-okr' | 'product-prd' | 'vc-daylight' | 'industry-research';
-export type PptTableStyle = 'consulting' | 'booktabs' | 'minimal' | 'banded' | 'harvey';
 export interface PptImageSpec {
     src?: string;
     assetId?: string;
@@ -104,7 +109,6 @@ export interface PptChartSpec {
     showValues?: boolean;
     totalIndices?: number[];
 }
-export type PptTemplateMasterMode = 'native-master' | 'overlay';
 export interface PptTemplateMasterSummary {
     enabled: boolean;
     mode: PptTemplateMasterMode;
@@ -189,9 +193,6 @@ export interface PptCheckResult extends PptQualityResult {
     verification: PptVerification;
     render?: PptRenderResult;
 }
-export type PptExportKind = 'xlsx' | 'docx' | 'qa-prep' | 'memo' | 'social-carousel' | 'subtitles' | 'handout' | 'one-pager' | 'i18n';
-export type PptMotionProfile = 'subtle' | 'executive' | 'keynote';
-export type PptSlideTransition = 'fade' | 'push' | 'wipe' | 'cover' | 'cut' | 'none';
 export interface PptMergeSource {
     deckPath?: string;
     slides?: Array<number | string>;
@@ -312,15 +313,12 @@ export interface PptSlideSpec {
     span?: number;
     activeIndex?: number;
     tableStyle?: PptTableStyle;
-    /** 表格页或哈维球矩阵数据；第一行作为表头。 */
     rows?: Array<Array<string | number>>;
-    /** 演讲者备注；写入 HTML 备注面板与 PPTX 原生备注页。 */
     notes?: string;
     image?: PptImageSpec | string | null;
     images?: Array<PptImageSpec | string>;
     imageBrief?: PptImageBrief | string | null;
     chart?: PptChartSpec | null;
-    /** Optional bounded native font sizes (in points) and layout polish settings. */
     visual?: {
         titleSize?: number;
         bodySize?: number;
@@ -331,28 +329,19 @@ export interface PptSlideSpec {
     };
 }
 export interface PptConfig {
-    /** 默认输出目录；调用 ppt_create 时可用 outputDir 覆盖。相对路径按会话工作目录解析。 */
     outputDir?: string;
-    /** 单次生成幻灯片上限，默认 60（3–120）。 */
     maxSlides?: number;
-    /** 默认视觉主题 id（支持 auto 或 18 套内置主题），调用 ppt_create 时可用 theme 覆盖。 */
     defaultTheme?: string;
-    /** 默认播放器界面语言，调用 ppt_create 时可用 lang 覆盖。 */
     defaultLang?: string;
 }
 export interface PptCreateArgs {
     title: string;
-    /** Markdown 正文：一句话、一段文字或整篇文档（与 slides 二选一，推荐）。 */
     content?: string;
-    /** 结构化幻灯片（高级用法，与 content 二选一）。 */
     slides?: PptSlideSpec[];
     theme?: string;
     taste?: PptTasteRecipeId | string | PptTasteRecipe;
-    /** Curated exemplar ID (20 built-in or "auto") or workspace absorbed exemplar ID for slot-filling & auto-upgrade. */
     exemplar?: string;
-    /** Re-sequence slides to match the active exemplar's narrative arc (cover -> thesis/KPI -> problem -> solution -> proof -> roadmap -> closing). Default false. */
     alignOrder?: boolean;
-    /** Deterministic weak-LLM compensator, anti-slop upgrader & zero-LLM self-repair loop (default true in async mode; set false to keep raw slides verbatim). */
     autoUpgrade?: boolean;
     persona?: PptPersonaId | string;
     referencePptx?: string;
@@ -361,26 +350,19 @@ export interface PptCreateArgs {
     cloneStructure?: boolean;
     smartLayout?: boolean;
     lang?: string;
-    /** 页间转场与要点入场动画：on（默认）/ off。 */
     motion?: 'on' | 'off';
     motionProfile?: PptMotionProfile;
     exports?: PptExportKind[];
     mergeSources?: PptMergeSource[];
     outputDir?: string;
     fileName?: string;
-    /** 是否覆盖同名三件套；默认 false，同名时自动选择唯一后缀。 */
     overwrite?: boolean;
     template?: PptTemplateId | string;
     brand?: PptBrand;
-    /** Optional target speaking duration in minutes for pace budgeting. */
     targetMinutes?: number;
-    /** Optional explicit source facts, assumptions and safe arithmetic; bind slides with {{metricId}}. */
     dataModel?: PptDataModel;
-    /** Structured verified Evidence Ledger from external research & fact-checking; binds [E#] / evidenceIds to source footers, speaker notes & SLOP-13 audit. */
     evidence?: PptEvidenceEntry[];
-    /** When evidence[] is supplied, automatically insert a booktabs Sources & Fact-Verification Ledger appendix slide before closing. */
     evidenceAppendix?: boolean;
-    /** Whether to apply workspace locked .dsh-ppt/brand-kit.json automatically (default true). */
     useBrandKit?: boolean;
 }
 export interface PptThemeInfo {
@@ -410,7 +392,6 @@ export interface PptThemesResult {
     ok: boolean;
     themes: PptThemeInfo[];
     tasteRecipes?: PptTasteRecipe[];
-    /** 传 preview: true 时返回：主题对比页 + 每套主题的 SVG 色板卡。 */
     preview?: PptThemePreviewResult;
 }
 export interface PptAbsorbArgs {
@@ -533,7 +514,6 @@ export interface PptFromOfficeArgs {
     lang?: string;
     overwrite?: boolean;
 }
-export type PptCitationStyle = 'gb-t-7714' | 'apa' | 'mla' | 'chicago';
 export interface PptCiteArgs {
     deckPath: string;
     citePath?: string;

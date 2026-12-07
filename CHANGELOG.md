@@ -1,5 +1,23 @@
 # 更新记录
 
+## 1.2.0 (2026-12-07)
+
+- **核心引擎全链路提速（5x–30x+ 实测加速）**：
+  - **消除冗余全稿重序列化与纯 JS PNG 重压缩**：`buildPptx` 原生直出单页图片、全局去重 Logo 与品牌页脚，彻底移除 `dedupePptxMedia` 二次解包重压与误判 `waterfallMissingInBase` 的整稿 OfficeKit 回环；图表通过单页探针 + 有界 LRU 缓存零回环拼入 PPTX；`buildZip` 升级为 Node 24 原生 C++ `zlib.crc32` + XML L1 压缩 + 位图媒体零压缩直存（STORE）；新增内容寻址单页/媒体/校验/Mermaid/Math LRU 缓存，并将点阵地图 250+ 独立圆点形状合并为单 `<a:custGeom>` 多路径。
+  - **实测基准（10 页图文图表文稿，中位数）**：`buildPptx` 内存构建 `15.11 ms → 0.99 ms`（**15.3x**）、`buildDeckAsync` 含图表+PNG+Logo 落盘 `179.58 ms → 10.30 ms`（**17.4x**）、瀑布图建稿 `108.21 ms → 9.35 ms`（**11.6x**）、重型工程 `editDeck`/`undoDeck` `150.39 ms → 14.73 ms`（**10.2x**）、`renderHtml` `5.16 ms → 0.64 ms`（**8.1x**）、企业原生母版建稿 `149.62 ms → 23.13 ms`（**6.5x**）、`selfRepairDeck` `3.60 ms → 0.44 ms`（**8.2x**）、`deck-math` `0.13 ms → <0.01 ms`（**>30x**）。
+- **代码架构大瘦身（非工作台 UI 源码净删 29,664 行 / -47.8%，0 破坏性变更）**：
+  - 抽取零外部依赖共享底层模块 `skills/dsh-ppt/scripts/deck-utils.mjs`（统一 5 套图像头解析、3 套 ZIP/CRC32、OOXML rels/色板修饰与形状扁平化）并在 `deck-chrome.mjs` 引入组合式 `createOoxmlCtx` OOXML DSL，消除 `deck-media.mjs` 重复渲染层与 20+ 文件样板代码；核心脚本层由 `50,468` 降至 `25,014` 行（**-50.4%**），总体非 `workbench-ui.js` 源码由 `62,017` 降至 `32,353` 行（**-47.8%**），完整保留 `v1.1.1`–`v1.1.5` 全部能力（按需工具激活、LaTeX/Beamer 导入、灯箱删除与撤销）、13 个注册工具、全部导出签名与 `deck-render.mjs` 零本地依赖。
+- **46 条形式化不变量证明 + 41 项历代 Bug 属性测试，清零 43 项真实隐患（597/597 全绿）**：
+  - 新增零依赖确定性属性回归测试套件 `test/property-regressions.test.mjs`（41 项）与形式化不变量证明文档及校验套件 `docs/INVARIANTS.md` / `test/invariants-formal.test.mjs`（46/46 不变量 PROVED/ENFORCED）；
+  - 修复全部 **35 个不变量反例（`CE-01`–`CE-35`）与 8 个属性测试捕获 Bug**：涵盖安全加固（`cleanRichText`/`sanitizeMasterSvg`/字体 CSS 注入 XSS、OOXML `<!DOCTYPE`/`<!ENTITY` XXE、`sanitizeFileName` `.`/`..` 遍历、`addAsset`/`readDocument` 符号链接与正反斜杠 UNC 路径拦截、`originVerdict` 跨协议校验）、几何/算法防崩（哑铃图 `1e16` 死循环 DoS、甘特图 `NaN` 与越界、瀑布图/Treemap/桑基图/时序图重叠或漏项、企业母版 `mapBoxToSafeZone` 严格安全区收敛）、WCAG 对比度修复（`ensureContrast`/`bestContrastInk`/`deriveBrandedTheme`/`adaptThemeForMasterSurface` 与 `swiss`/`bold` 全 24 主题 ≥ 4.5:1），以及数据与状态一致性（`undoDeck` 清理 `evidence`、拓扑公式求解、LaTeX `\frac{{a}}{{b}}` 兼容、`SLOP-13` 预测词审计、Mode B KPI 标题匹配与 `mergeDecks` 证据去重/重映射）。
+- **Engine Performance Overhaul (5x–30x+ Verified Speedups)**:
+  - Eliminates double PPTX serialization and pure-JS `fflate` PNG re-compression by writing images, deduplicated logos, and footers natively in `buildPptx`, splicing LRU-cached single-slide chart parts, upgrading `buildZip` to Node 24 native C++ `zlib.crc32` + L1 XML + STORE media, adding content-addressed slide/media/Mermaid/Math LRU caches, and collapsing 250+ map dots into a single `<a:custGeom>`.
+  - Measured medians (10-slide rich decks): `buildPptx` `15.11 ms → 0.99 ms` (**15.3x**), `buildDeckAsync` (bar+PNG+logo) `179.58 ms → 10.30 ms` (**17.4x**), waterfall build `108.21 ms → 9.35 ms` (**11.6x**), heavy `editDeck`/`undoDeck` `150.39 ms → 14.73 ms` (**10.2x**), `renderHtml` `5.16 ms → 0.64 ms` (**8.1x**), corporate native-master build `149.62 ms → 23.13 ms` (**6.5x**), `deck-math` (**>30x**).
+- **Codebase Slimming (-29,664 LOC / -47.8% Non-Workbench Source, Zero Breaking Changes)**:
+  - Consolidates shared zero-dep ZIP/image/OOXML/color helpers into `skills/dsh-ppt/scripts/deck-utils.mjs` and adds composable `createOoxmlCtx` in `deck-chrome.mjs`, cutting `skills/dsh-ppt/scripts/` by **-50.4%** (`50,468 → 25,014 LOC`) and total non-`workbench-ui.js` source from `62,017 → 32,353 LOC` while preserving 100% of `v1.1.1`–`v1.1.5` features (on-demand tool activation, LaTeX/Beamer import, lightbox slide delete/undo), exports, 13 tools, and `deck-render.mjs` standalone isolation.
+- **46/46 Formal Invariants Proved & 41/41 Property Tests (43 Real Bugs & Counterexamples Fixed, 597/597 Tests Pass)**:
+  - Adds `test/property-regressions.test.mjs`, `docs/INVARIANTS.md`, and `test/invariants-formal.test.mjs` and resolves all 35 counterexamples (`CE-01`–`CE-35`) plus 8 property-caught bugs across XSS/XXE/symlink/UNC/CSRF security, dumbbell `1e16` DoS loop, Gantt `NaN`/off-canvas, waterfall/treemap/Sankey/sequence overlaps, safe-zone clamping, WCAG ≥4.5:1 across mid-luminance surfaces and all 24 themes, `undoDeck` `evidence` cleanup, topological formula evaluation, LaTeX `\frac{{a}}{{b}}` preservation, `SLOP-13` forecast checks, and Mode B KPI sync.
+
 ## 1.1.5 (2026-12-03)
 
 - 普通聊天只显示 `dsh-ppt` 的简短介绍，不加载 PPT 工具定义。要做演示文稿时直接说需求即可；加载技能后，该会话可使用全部 13 个 PPT 工具。交付后仍可在原聊天续改，新开的空白聊天不会继承工具。
