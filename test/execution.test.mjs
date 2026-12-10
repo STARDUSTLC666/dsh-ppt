@@ -1,3 +1,4 @@
+import { activePptContext } from './ppt-session-fixture.mjs'
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { mkdtempSync, existsSync, rmSync } from 'node:fs'
@@ -69,10 +70,11 @@ test('引擎加载期间取消后，不调用同步生成或主题查询', async
 test('注册工具将 Harness execution 原样传给执行层', async () => {
   const { apply } = await import('../lib/index.js')
   const definitions = []
-  apply({
+  apply(activePptContext({
     tools: { register(definition) { definitions.push(definition); return () => {} } },
     skills: { register() { return () => {} } },
-  })
+  }))
+  assert.equal(definitions.length, 13)
   const controller = new AbortController()
   controller.abort(new Error('registered cancellation'))
   for (const definition of definitions) {

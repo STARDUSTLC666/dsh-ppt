@@ -1,9 +1,8 @@
-import { z } from 'zod';
-declare const stateSchema: z.ZodObject<{
-    active: z.ZodBoolean;
-    pending: z.ZodArray<z.ZodString>;
-}, z.core.$strip>;
-type State = z.infer<typeof stateSchema>;
+import type { ToolDefinition } from './tools.js';
+interface State {
+    active: boolean;
+    pending: string[];
+}
 type SessionEvent = {
     type: 'user/message';
     data: {
@@ -39,21 +38,30 @@ type SessionEvent = {
 };
 /** Fold committed session events, not tool declarations (older releases advertised PPT to every chat). */
 export declare function pptActivation(pptTools: ReadonlySet<string>): {
-    key: string;
-    stateVersion: number;
-    stateSchema: z.ZodObject<{
-        active: z.ZodBoolean;
-        pending: z.ZodArray<z.ZodString>;
-    }, z.core.$strip>;
-    init: () => {
-        active: boolean;
-        pending: string[];
-    };
+    init: () => State;
     apply(state: State, event: SessionEvent): State;
 };
-export interface PptSessionProjections {
-    register(def: ReturnType<typeof pptActivation>): Promise<{
-        stateOf(session: object): State;
-    }>;
+interface Session {
+    snapshotEvents(): readonly SessionEvent[];
 }
+interface Agent {
+    session: Session;
+    ctx: {
+        tools: {
+            register(tool: ToolDefinition): () => void;
+        };
+    };
+}
+export interface PptAgentRegistry {
+    list(): Agent[];
+}
+interface AgentScope {
+    agents: PptAgentRegistry;
+    on(event: 'agent/created' | 'agent/disposed', fn: (event: {
+        agent: Agent;
+    }) => void): () => void;
+    on(event: 'session/event', fn: (session: Session, event: SessionEvent) => void): () => void;
+}
+/** Register in the owning agent only. No global declaration exists for a host to expose. */
+export declare function registerSessionTools(scope: AgentScope, tools: ToolDefinition[]): () => void;
 export {};

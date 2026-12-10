@@ -1,3 +1,4 @@
+import { activePptContext } from './ppt-session-fixture.mjs'
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { mkdtempSync, readFileSync, existsSync, rmSync } from 'node:fs'
@@ -7,7 +8,7 @@ import { apply, parseSkillFile } from '../lib/index.js'
 import { ALLOWED_THEME_IDS } from '../lib/config.js'
 
 function fakeCtx() {
-  return {
+  return activePptContext({
     tools: {
       defs: [],
       register(def) {
@@ -24,7 +25,7 @@ function fakeCtx() {
     },
     logger: { warn() {} },
     on() { return () => {} },
-  }
+  })
 }
 
 test('parseSkillFile 兼容 CRLF 与带引号的单行 frontmatter', () => {
