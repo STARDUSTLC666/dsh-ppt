@@ -1,5 +1,10 @@
 # 更新记录
 
+## 1.2.2 (2026-12-11)
+
+- 修复 PPT 工具未加载技能时提前出现在新会话的问题。加载 dsh-ppt 技能后只在当前会话启用工具；重新打开已加载的会话可继续使用，不影响演示文稿工作台。
+- Fixed on-demand activation across DSH host versions: PPT tools are scoped to the session that loaded the skill, including when reopening that session. The workbench remains available.
+
 ## 1.2.1 (2026-12-07)
 
 - **原生 HTML 直转 PPT（零新增依赖、零 LLM 耗时，工作台与 `ppt_from_office` 全链路打通）**：

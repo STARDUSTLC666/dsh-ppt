@@ -1,8 +1,7 @@
-import { z } from 'zod'
+import type { ToolDefinition } from './tools.js'
 import { SKILL_NAMES } from './skill.js'
 
-const stateSchema = z.object({ active: z.boolean(), pending: z.array(z.string()) })
-type State = z.infer<typeof stateSchema>
+interface State { active: boolean; pending: string[] }
 type SessionEvent =
   | { type: 'user/message'; data: { source: { kind: string; name?: string } } }
   | { type: 'tool/call'; data: { name: string; arguments: string; callId: string } }
@@ -19,7 +18,7 @@ export function pptActivation(pptTools: ReadonlySet<string>) {
   const inactive: State = { active: false, pending: [] }
   const active: State = { active: true, pending: [] }
   return {
-    key: 'dshPptActivation', stateVersion: 1, stateSchema, init: () => inactive,
+    init: () => inactive,
     apply(state: State, event: SessionEvent): State {
       if (state.active) return state
       switch (event.type) {
@@ -52,6 +51,58 @@ export function pptActivation(pptTools: ReadonlySet<string>) {
   }
 }
 
-export interface PptSessionProjections {
-  register(def: ReturnType<typeof pptActivation>): Promise<{ stateOf(session: object): State }>
+interface Session { snapshotEvents(): readonly SessionEvent[] }
+interface Agent { session: Session; ctx: { tools: { register(tool: ToolDefinition): () => void } } }
+export interface PptAgentRegistry { list(): Agent[] }
+interface AgentScope {
+  agents: PptAgentRegistry
+  on(event: 'agent/created' | 'agent/disposed', fn: (event: { agent: Agent }) => void): () => void
+  on(event: 'session/event', fn: (session: Session, event: SessionEvent) => void): () => void
+}
+
+/** Register in the owning agent only. No global declaration exists for a host to expose. */
+export function registerSessionTools(scope: AgentScope, tools: ToolDefinition[]): () => void {
+  // Prior successful PPT work can restore legacy decks, but cannot unlock a new live session.
+  const replay = pptActivation(new Set(tools.map(tool => tool.name)))
+  const current = pptActivation(new Set())
+  interface Entry { agent: Agent; state: State; releases: Array<() => void> }
+  const live = new Map<Session, Entry>()
+  function mount(record: Entry) {
+    if (!record.state.active || record.releases.length) return
+    try {
+      for (const tool of tools) record.releases.push(record.agent.ctx.tools.register(tool))
+    } catch (error) {
+      for (const release of record.releases.splice(0).reverse()) release()
+      throw error
+    }
+  }
+  function add({ agent }: { agent: Agent }) {
+    if (live.has(agent.session)) return
+    const state = agent.session.snapshotEvents().reduce(replay.apply, replay.init())
+    const record = { agent, state, releases: [] }
+    live.set(agent.session, record)
+    mount(record)
+  }
+  function drop({ agent }: { agent: Agent }) {
+    const record = live.get(agent.session)
+    if (!record || record.agent !== agent) return
+    live.delete(agent.session)
+    for (const release of record.releases.splice(0).reverse()) release()
+  }
+  const listeners = [
+    scope.on('agent/created', add), scope.on('agent/disposed', drop),
+    scope.on('session/event', (session, event) => {
+      const record = live.get(session)
+      if (!record || record.state.active) return
+      record.state = current.apply(record.state, event)
+      mount(record)
+    }),
+  ]
+  const dispose = () => {
+    for (const off of listeners.splice(0).reverse()) off()
+    for (const { agent } of live.values()) drop({ agent })
+  }
+  try { for (const agent of scope.agents.list()) add({ agent }) }
+  catch (error) { dispose(); throw error }
+  return dispose
 }

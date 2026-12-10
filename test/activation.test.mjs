@@ -33,28 +33,43 @@ test('trusted slash, successful native and nested calls and previously used deck
   }
 })
 
-test('all 13 tool declarations share the per-session gate; only short bilingual discovery text is public', async () => {
-  const options = [], active = {}, ordinary = {}
+test('native per-agent registration hides all 13 tools until the skill commits, even on one-argument hosts', async () => {
+  const events = new Map(), registered = new Set(), released = new Set()
+  const mk = (history = []) => {
+    const tools = new Map()
+    return { ctx: { tools: { register(tool) { tools.set(tool.name, tool); return () => tools.delete(tool.name) } } },
+      session: { snapshotEvents: () => history }, tools }
+  }
+  const first = mk(), second = mk(), resumed = mk([load, result()])
   let skill
-  apply({ tools: { register(_tool, opts) { options.push(opts); return () => {} } },
-    skills: { register(def) { skill = def; return () => {} } },
-    sessionProjections: { async register() { return { stateOf: session => ({ active: session === active }) } } } })
-  assert.equal(options.length, 13)
-  assert.equal(new Set(options.map(o => o.when)).size, 1)
-  assert.equal(await options[0].when({ agent: { session: ordinary } }), false)
-  assert.equal(await options[0].when({ agent: { session: active } }), true)
+  const context = { tools: { register() { assert.fail('global registration') } },
+    agents: { list: () => [first, resumed] }, skills: { register(def) { skill = def; return () => {} } },
+    on(name, fn) { events.set(name, fn); registered.add(name); return () => { events.delete(name); released.add(name) } } }
+  apply(context)
+  assert.equal(first.tools.size, 0)
+  assert.equal(resumed.tools.size, 13)
+  events.get('agent/created')({ agent: second })
+  assert.equal(second.tools.size, 0)
+  for (const event of [call('ppt_themes', {}), result(), load, result('1', true), load]) events.get('session/event')(first.session, event)
+  assert.equal(first.tools.size, 0)
+  events.get('session/event')(first.session, result())
+  assert.equal(first.tools.size, 13)
+  assert.ok(first.tools.has('ppt_themes'))
+  assert.equal(second.tools.size, 0)
   assert.ok(skill.description.length <= 120)
   assert.match(skill.description, /演示文稿/)
   assert.match(skill.description, /slides/)
-  assert.match(skill.content, /ppt_from_office/)
+  events.get('agent/disposed')({ agent: first })
+  assert.equal(first.tools.size, 0)
+  events.get('dispose')()
+  assert.equal(resumed.tools.size, 0)
+  assert.ok(released.has('session/event'))
 })
 
-test('a workbench-only host can mount PPT without the session service; model admission stays closed', async () => {
-  const routes = [], options = []
-  apply({ tools: { register(_tool, opts) { options.push(opts); return () => {} } },
+test('UI-only hosts can mount the workbench but publish no agent tools', () => {
+  const routes = []
+  apply({ tools: { register() { assert.fail('global registration') } },
     skills: { register() { return () => {} } },
     inject(deps, cb) { if (deps.length === 1 && deps[0] === 'connection') cb({ connection: { fetch: { register(route) { routes.push(route) } } } }) } })
   assert.equal(routes.length, 2)
-  assert.equal(options.length, 13)
-  assert.equal(await options[0].when({ agent: { session: {} } }), false)
 })

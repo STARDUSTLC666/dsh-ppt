@@ -1,3 +1,4 @@
+import { activePptContext } from './ppt-session-fixture.mjs'
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
@@ -589,11 +590,11 @@ test('HostMenuWithStyle and HostModalWithStyle sync portaled host Menu and Modal
   const activeTools = []
   const activeSkills = []
   const effectCleanups = []
-  apply({
+  apply(activePptContext({
     tools: { register(t) { activeTools.push(t); return () => activeTools.splice(activeTools.indexOf(t), 1) } },
     skills: { register(s) { activeSkills.push(s); return () => activeSkills.splice(activeSkills.indexOf(s), 1) } },
     effect(fn) { const cleanup = fn(); if (typeof cleanup === 'function') effectCleanups.push(cleanup) },
-  })
+  }))
   assert.ok(activeTools.length > 0 && activeSkills.length > 0)
   for (const fn of effectCleanups) fn()
   assert.equal(activeTools.length, 0, 'all tools unregistered via ctx.effect cleanup')
