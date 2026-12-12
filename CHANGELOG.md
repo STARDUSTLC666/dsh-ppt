@@ -1,5 +1,10 @@
 # 更新记录
 
+## 1.2.3 (2026-12-12)
+
+- 关闭本插件的自动检查时，同时取消排队与进行中的后台检查，忽略迟到结果。手动检查和其他插件不受影响；重启时保留完整的插件更新缓存并跳过损坏记录。
+- Cancel queued and in-flight background checks per plugin without interrupting manual checks or other plugins. Keep the complete update cache across restarts and skip malformed records.
+
 ## 1.2.2 (2026-12-11)
 
 - 修复 PPT 工具未加载技能时提前出现在新会话的问题。加载 dsh-ppt 技能后只在当前会话启用工具；重新打开已加载的会话可继续使用，不影响演示文稿工作台。
