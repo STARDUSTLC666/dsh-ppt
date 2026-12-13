@@ -2,7 +2,9 @@
 
 # dsh-ppt for DeepSeek Harness
 
-Turn Markdown outlines, Word reports, spreadsheets, PDFs and saved web pages into **editable PowerPoint slides** and **offline HTML presentations**. Import a PPTX to keep its colors or try a different theme.
+> **Start with a report or an existing slide deck and produce an editable PPTX.**
+
+Import a Markdown outline, Word document, Excel workbook, PDF or saved HTML file into DeepSeek Harness. Choose a theme, edit individual slides and export PowerPoint or an offline HTML presentation. You can also refresh an existing deck or reuse a company template. Requires DSH `>=0.2.2-rc.3`.
 
 [![npm](https://img.shields.io/npm/v/dsh-ppt)](https://www.npmjs.com/package/dsh-ppt) [![downloads](https://raw.githubusercontent.com/STARDUSTLC666/dsh-suite/npm-downloads/assets/dsh-ppt-downloads.svg)](https://www.npmjs.com/package/dsh-ppt) [![total downloads](https://raw.githubusercontent.com/STARDUSTLC666/dsh-suite/npm-downloads/assets/dsh-ppt-total-downloads.svg)](https://www.npmjs.com/package/dsh-ppt)
 

@@ -2,7 +2,9 @@
 
 # dsh-ppt · DeepSeek Harness 演示文稿插件
 
-把 Markdown 大纲、Word 报告、Excel 表格、PDF 或保存的网页做成 **可编辑的 PPTX** 和 **离线 HTML 放映稿**。已有 PPTX 也可以导入，保留原配色，或换一套主题。
+> **从一份报告或一套旧幻灯片开始，做出可编辑的 PPTX。**
+
+把 Markdown 大纲、Word、Excel、PDF 或保存的 HTML 文件导入 DeepSeek Harness，选主题、逐页修改，再导出 PPTX 或离线 HTML 放映稿。已有 PPTX 可以保留原配色，也可以套用公司母版。需要 DSH `>=0.2.2-rc.3`。
 
 [![npm](https://img.shields.io/npm/v/dsh-ppt)](https://www.npmjs.com/package/dsh-ppt) [![downloads](https://raw.githubusercontent.com/STARDUSTLC666/dsh-suite/npm-downloads/assets/dsh-ppt-downloads.svg)](https://www.npmjs.com/package/dsh-ppt) [![total downloads](https://raw.githubusercontent.com/STARDUSTLC666/dsh-suite/npm-downloads/assets/dsh-ppt-total-downloads.svg)](https://www.npmjs.com/package/dsh-ppt)
 
