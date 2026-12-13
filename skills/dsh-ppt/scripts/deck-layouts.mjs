@@ -140,6 +140,16 @@ export function ooxmlTable(id, name, boxIn, rows, theme, langAttr, tableStyleInp
     `<a:tblGrid>${colWidths.map((w) => `<a:gridCol w="${w}"/>`).join('')}</a:tblGrid>${trsXml}</a:tbl></a:graphicData></a:graphic></p:graphicFrame>`
 }
 
+function isShortList(slide, bullets, manifest) {
+  return !manifest.brand && !manifest.templateMaster && !slide.variant && !slide.formula && !slide.image &&
+    bullets.length >= 2 && bullets.length <= 3 && bullets.every(b => measureEmWidth(b) <= 32 && !containsLatexMath(b))
+}
+
+function isRecap(slide, items, manifest) {
+  return !manifest.brand && !manifest.templateMaster && slide.variant === 'recap' &&
+    items.length > 0 && items.length <= 3 && items.every(it => !it.tag || it.tag.length <= 3)
+}
+
 export function renderCoreSlidePptx(slide, index, total, theme, langAttr, manifest = {}) {
   const tk = theme.tokens, chromeStyle = resolveChromeStyle(theme, slide, manifest.brand), chromeCfg = getChromeConfig(chromeStyle, theme)
   const idBase = (index + 1) * 10
@@ -189,7 +199,24 @@ export function renderCoreSlidePptx(slide, index, total, theme, langAttr, manife
     const closeFill = inverted ? tk.coverBg : tk.canvas, closeDark = relativeLuminance(closeFill) < 0.36
     const fg = inverted ? (closeDark ? '#F8FAFC' : '#0F172A') : tk.inkPrimary
     const accent = inverted ? (theme.id === 'exec-jilan' || theme.id === 'exec-palace' ? '#D4AF37' : '#F8FAFC') : tk.accentText
-    const items = resolveEffectiveItems(slide), hasCards = (variant === 'cta-cards' || items.length >= 2) && (slide.items?.length || bullets.length >= 2)
+    const items = resolveEffectiveItems(slide), hasCards = (variant === 'cta-cards' || variant === 'recap' || items.length >= 2) && (slide.items?.length || bullets.length >= 2)
+    if (hasCards && isRecap(slide, items, manifest)) {
+      shapes.push(ox.rect('Recap mark', { x: .86, y: .92, w: .62, h: .07 }, { fill: tk.accentPrimary }))
+      shapes.push(ox.fittedText('Title', { x: .86, y: 1.4, w: 3.6, h: 3.7 }, title, 'coverTitle',
+        { bold: true, color: fg, heading: true, maxPt: 48, minPt: 20, anchor: 't' }, idBase + 2))
+      if (subtitle) shapes.push(ox.fittedText('Subtitle', { x: .86, y: 5.85, w: 3.6, h: .75 }, subtitle, 'body', { maxPt: 16, minPt: 11, color: tk.inkSecondary }, idBase + 3))
+      const step = 5.65 / items.length
+      items.forEach((it, i) => {
+        const y = .92 + step * i
+        shapes.push(ox.line('Recap rule', { x: 4.85, y }, { x: 12.48, y }, { color: i ? tk.hairline : tk.accentPrimary, widthPt: 1 }))
+        shapes.push(ox.text('Recap index ' + (i + 1), { x: 4.85, y: y + .22, w: .73, h: .44 }, it.tag || `0${i + 1}`, { sz: 17, color: tk.accentText, bold: true }))
+        shapes.push(ox.fittedText('CTA Card ' + (i + 1), { x: 5.7, y: y + .16, w: 6.78, h: .67 }, it.title || '', 'cardTitle',
+          { maxPt: 20, minPt: 13, bold: true, color: fg }))
+        if (it.text) shapes.push(ox.fittedText('Recap detail ' + (i + 1), { x: 5.7, y: y + .84, w: 6.78, h: step - .98 }, it.text, 'cardBody',
+          { maxPt: 15, minPt: 12, color: tk.inkSecondary, anchor: 't' }))
+      })
+      return shapes.join('')
+    }
     const titleY = hasCards ? 1.35 : 2.25
     shapes.push(
       ...(inverted ? [ox.rect('Closing backdrop', { x: 0, y: 0, w: CANVAS_IN.w, h: CANVAS_IN.h }, { fill: closeFill })] : !yieldChrome ? [ox.rect('Closing top bar', { x: 0, y: 0, w: CANVAS_IN.w, h: 0.08 }, { fill: tk.accentPrimary })] : []),
@@ -505,6 +532,14 @@ export function renderCoreSlidePptx(slide, index, total, theme, langAttr, manife
     bulletsAreaTopY += 1.56
   }
   const surfaceBox = { x: 0.62, y: bulletsAreaTopY, w: 12.09, h: Math.max(1.4, bodyBottomY - bulletsAreaTopY - 0.06) }
+  // One Body shape with one paragraph per bullet retains click sequencing.
+  if (isShortList(slide, bullets, manifest)) {
+    const fit = computeTextFit(bullets, surfaceBox, 'body', { maxPt: 24, minPt: 16, padYPt: 18, spaceAfterPt: 24 })
+    const rows = bullets.map((b, i) => [b, { sz: fit.fontPt, lh: 1.32, sa: i + 1 < bullets.length ? 24 : 0,
+      bullet: true, bulletChar: '–', bulletColor: tk.accentPrimary, accentColor: tk.accentText, autoLeadBold: true }])
+    shapes.push(ox.text('Body', surfaceBox, rows, { anchor: 'ctr', fontScale: fit.fontScale }, idBase + 3))
+    return finish(shapes)
+  }
   shapes.push(ox.rect('Bullets container', surfaceBox, { preset: cardPreset, radiusPx: chromeCfg.cardRadiusPx, fill: tk.surface1, stroke: chromeCfg.cardBorderless ? '' : tk.hairline, strokePt: 0.75 }))
   if (chromeCfg.cardLeftBar || chromeCfg.chrome === 'saas-bento' || chromeCfg.chrome === 'gov-ceremonial') shapes.push(ox.rect('Bullets accent rail', { x: 0.62, y: bulletsAreaTopY, w: 0.07, h: surfaceBox.h }, { fill: tk.accentPrimary }))
 
@@ -586,8 +621,13 @@ export function renderCoreSlideHtml(slide, index, total, ui, langId, manifest = 
         (kicker ? `<div class="kicker">${escapeHtml(kicker)}</div>` : '') + `<h1>${renderInlineHtml(title)}</h1>${subtitle ? `<div class="subtitle">${renderInlineHtml(subtitle)}</div>` : ''}</div>${meta ? `<div class="meta">${escapeHtml(meta)}</div>` : ''}</div>`
     }
   } else if (layout === 'closing') {
-    const items = resolveEffectiveItems(slide), showCta = (variant === 'cta-cards' || items.length >= 2) && (slide.items?.length || bullets.length >= 2)
-    inner = `<div class="closing-shell${inverted ? ' is-inverted' : ''}"><h1>${renderInlineHtml(title || ui.closingTitle)}</h1><div class="closing-rule"></div>` +
+    const items = resolveEffectiveItems(slide), showCta = (variant === 'cta-cards' || variant === 'recap' || items.length >= 2) && (slide.items?.length || bullets.length >= 2)
+    if (showCta && isRecap(slide, items, manifest)) {
+      inner = `<div class="print-recap"><div><h1>${renderInlineHtml(title)}</h1><div class="subtitle">${renderInlineHtml(subtitle)}</div></div><div>` + items.map((it, i) =>
+        `<div class="recap-entry" data-item-index="${i}"><span>${escapeHtml(it.tag || `0${i + 1}`)}</span><div>` +
+        `<div class="card-title" data-item-field="title">${renderInlineHtml(it.title || '')}</div>` +
+        (it.text ? `<div class="card-body" data-item-field="text">${renderInlineHtml(it.text)}</div>` : '') + '</div></div>').join('') + '</div></div>'
+    } else inner = `<div class="closing-shell${inverted ? ' is-inverted' : ''}"><h1>${renderInlineHtml(title || ui.closingTitle)}</h1><div class="closing-rule"></div>` +
       (subtitle ? `<div class="subtitle">${renderInlineHtml(subtitle)}</div>` : '') +
       (showCta ? `<div class="layout-grid cols-${Math.min(3, items.length)} closing-cards">` + items.slice(0, 3).map((it) => `<div class="surface-card${matClass}"><div class="card-title">${renderInlineHtml(it.title || '')}</div>${it.text ? `<div class="card-body">${renderInlineHtml(it.text)}</div>` : ''}</div>`).join('') + '</div>' : '') +
       (!manifest.brand?.footer ? `<div class="meta">${escapeHtml(ui.generatedBy)}</div>` : '') + '</div>'
@@ -634,8 +674,11 @@ export function renderCoreSlideHtml(slide, index, total, ui, langId, manifest = 
         `<div class="kpi-value${valCls}"><span data-item-field="value">${escapeHtml(it.value || it.title || '—')}</span>${it.unit ? `<small class="kpi-unit" data-item-field="unit">${escapeHtml(it.unit)}</small>` : ''}</div>` +
         (it.delta ? `<span class="kpi-delta tone-${escapeHtml(it.status || 'positive')}" data-item-field="delta">${escapeHtml(it.delta)}</span>` : '') +
         (it.text ? `<div class="card-body" data-item-field="text">${renderInlineHtml(it.text)}</div>` : '') + '</div>'
+      const airy = !manifest.brand && !tmSlide && !slide.takeaway && items.length <= 3 &&
+        items.every(it => measureEmWidth(it.text) <= 28 && measureEmWidth(it.title) < 16 && measureEmWidth(it.value) <= 9)
+      const spacing = airy ? ' kpi-airy' : ''
       if (kv === 'spotlight' && items.length >= 2) {
-        inner = renderHeader() + '<div class="kpi-spotlight">' + kpiCardHtml(items[0], 0, ' kpi-hero is-focal', ' is-hero-val', 20) + '<div class="kpi-sat-stack">' +
+        inner = renderHeader() + `<div class="kpi-spotlight${spacing}">` + kpiCardHtml(items[0], 0, ' kpi-hero is-focal', ' is-hero-val', 20) + '<div class="kpi-sat-stack">' +
           items.slice(1, 4).map((it, si) => {
             const ic = resolveItemIcon(it, si + 1), lbl = it.value ? (it.title || it.tag || it.label || '') : (it.tag || it.label || '')
             return `<div class="kpi-sat-row" data-item-index="${si + 1}">${ic ? renderIconBadgeHtml(ic, { style: taste.iconBadgeStyle, size: 18 }) : ''}<div class="kpi-sat-copy">` +
@@ -644,7 +687,7 @@ export function renderCoreSlideHtml(slide, index, total, ui, langId, manifest = 
               (it.delta ? `<span class="kpi-sat-delta tone-${escapeHtml(it.status || 'positive')}" data-item-field="delta">${escapeHtml(it.delta)}</span>` : '') + '</div></div>'
           }).join('') + '</div></div>'
       } else {
-        inner = renderHeader() + `<div class="layout-grid kpi-grid cols-${Math.max(1, items.length)}">${items.map((it, idx) => kpiCardHtml(it, idx, idx === 0 ? ' is-focal' : '', '', 18)).join('')}</div>`
+        inner = renderHeader() + `<div class="layout-grid kpi-grid cols-${Math.max(1, items.length)}${spacing}">${items.map((it, idx) => kpiCardHtml(it, idx, idx === 0 ? ' is-focal' : '', '', 18)).join('')}</div>`
       }
     } else if (layout === 'cards') {
       const items = resolveEffectiveItems(slide), cv = variant || taste.recipe?.cardsVariant || '', isBH = cv === 'bento-hero' && items.length >= 2 && items.length <= 4, isFL = cv === 'frameless'
@@ -691,7 +734,7 @@ export function renderCoreSlideHtml(slide, index, total, ui, langId, manifest = 
       // bullets 默认版式（严格保持 <li style="--i:0"> 兼容 test/features.test.mjs）
       const topFormula = typeof slide.formula === 'string' && slide.formula.trim() !== '' ? `<div class="callout-hero is-formula is-omath callout-formula formula-plate">${latexToMathMl(slide.formula.trim(), { display: true, className: 'deck-math is-block' })}</div>` : ''
       inner = renderHeader() + topFormula + (subtitle && !bullets.length ? `<div class="subtitle">${renderInlineHtml(subtitle)}</div>` : '') +
-        (bullets.length ? `<ul class="bullets-list${variant === 'two-column' ? ' cols-2' : ''}">${bullets.map((b, i) => `<li style="--i:${i}">${renderInlineHtml(b, { autoLeadBold: true })}</li>`).join('')}</ul>` : '')
+        (bullets.length ? `<ul class="bullets-list${variant === 'two-column' ? ' cols-2' : isShortList(slide, bullets, manifest) ? ' print-list' : ''}">${bullets.map((b, i) => `<li style="--i:${i}">${renderInlineHtml(b, { autoLeadBold: true })}</li>`).join('')}</ul>` : '')
     }
   }
   return inner + renderSlideChromeHtml(slide, chromeStyle, folioText, langId, manifest, isFraming)
@@ -714,6 +757,15 @@ const BASE_LAYOUT_CSS = `
 .statement-card,.quote-card{background:var(--surface1);border:1px solid var(--hairline);border-left:6px solid var(--accent);border-radius:var(--radius);padding:clamp(24px,3.6vw,52px)}
 .statement-card .statement-title{border-left:0;padding-left:0}.inline-code{background:var(--surface2);border:1px solid var(--hairline);border-radius:5px;padding:.08em .38em;font-size:.9em}.ink-sec{color:var(--ink-secondary)}
 .bullets-list{margin:0;padding:clamp(18px,2.4vw,34px) clamp(22px,2.8vw,40px);list-style:none;display:grid;gap:clamp(12px,1.5vw,20px);background:var(--surface1);border:1px solid var(--hairline);border-left:4px solid var(--accent);border-radius:var(--radius)}
+.slide .bullets-list.print-list{background:none;border:none;box-shadow:none;padding:0;gap:1.1em;flex:1;align-content:center}
+.slide .print-list li{padding:.35em 0 .35em 1.5em;font-size:clamp(21px,2.4vw,32px);line-height:1.4}
+.slide .print-list li::before{height:3px;width:.9em;top:1.03em}
+.print-recap{display:grid;grid-template-columns:31% 1fr;gap:4%;align-items:stretch;padding:2%}
+.print-recap>div:first-child{display:flex;flex-direction:column}.slide .print-recap .subtitle{font-size:21px;margin-top:auto;margin-bottom:20px}.slide .print-recap h1{font-size:clamp(36px,5vw,64px);line-height:1.32;overflow-wrap:anywhere}
+.print-recap h1:before{display:block;content:"";width:60px;height:7px;background:var(--accent);margin-bottom:44px}
+.recap-entry{border-top:1px solid var(--hairline);display:grid;grid-template-columns:11% 1fr;padding:clamp(16px,2vw,28px) 0;min-height:145px}
+.recap-entry:first-child{border-color:var(--accent)}.recap-entry>span{color:var(--accent-text,var(--accent));font-size:22px;font-weight:bold}
+.recap-entry .card-title{font-size:clamp(21px,2.1vw,27px)}.recap-entry .card-body{margin-top:.66em;font-size:clamp(16px,1.6vw,20px)}
 .bullets-list.cols-2{grid-template-columns:repeat(2,minmax(0,1fr));column-gap:32px}
 .bullets-list li{position:relative;padding-left:clamp(22px,2vw,32px);font-size:clamp(17px,1.8vw,26px);line-height:1.48;max-width:100%}
 .bullets-list li::before{content:"";position:absolute;left:0;top:.56em;width:.42em;height:.42em;background:var(--accent);border-radius:2px}
@@ -728,6 +780,13 @@ const BASE_LAYOUT_CSS = `
 .card-stat{font-family:var(--font-heading);font-size:clamp(24px,2.6vw,38px);font-weight:800;color:var(--accent-text);font-variant-numeric:tabular-nums}
 .card-body{margin:0;font-size:clamp(14px,1.35vw,19px);line-height:1.5;color:var(--ink-secondary)}
 .card-bullets{margin:4px 0 0;padding-left:1.15em;display:grid;gap:6px;color:var(--ink-secondary);font-size:clamp(14px,1.3vw,18px);line-height:1.45}
+.slide--kpi .kpi-airy{margin-block:auto;min-height:46%;align-self:center}
+.slide--kpi .kpi-airy .kpi-card{justify-content:center;gap:18px}
+.slide--kpi .kpi-airy .kpi-sat-row{flex:1;grid-template-columns:minmax(0,1fr) auto}
+.slide--kpi .kpi-airy .kpi-sat-row:has(>.deck-icon-badge){grid-template-columns:auto minmax(0,1fr) auto}
+.slide--kpi .kpi-airy .kpi-label{font-size:18px;color:var(--fg)}
+.slide--kpi .kpi-airy .kpi-value{line-height:1.33}
+.slide--kpi .kpi-airy .card-body{font-size:17px;line-height:1.48}
 .kpi-card{justify-content:space-between}.kpi-label{font-size:clamp(13px,1.15vw,16px);font-weight:600;color:var(--muted)}
 .kpi-value{font-family:var(--font-heading);font-size:clamp(34px,4.4vw,68px);font-weight:800;line-height:1.04;letter-spacing:-.025em;color:var(--fg);font-variant-numeric:tabular-nums}
 .kpi-card.is-focal .kpi-value{color:var(--accent-text)}.kpi-unit{font-size:.42em;font-weight:600;color:var(--muted);margin-left:.22em}

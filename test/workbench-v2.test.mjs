@@ -430,7 +430,8 @@ test('v3 13 themes, 8 font pairings, deepened materiality, 48px header, sliding 
   assert.ok(BUNDLE.includes('--dsh-frame-leading-clearance'), 'leading clearance token present')
   assert.ok(BUNDLE.includes('data-window-drag-exclude'), 'window drag exclusion present')
   assert.ok(BUNDLE.includes('data-plugin-update-footer'), 'plugin update footer selector/hook preserved')
-  assert.ok(BUNDLE.includes('__stardustUpdatesInlinePage'), 'build-updates.mjs wrapped W.Page successfully')
+  assert.ok(BUNDLE.includes('__stardustUpdatesInlinePage'), 'the client build wrapped W.Page successfully')
+  assert.ok(BUNDLE.includes('function __stardustUpdatesGuard('), 'the standalone client includes its update guard')
 })
 
 test('UI v3 primitives in dsh-ppt: 48px header, sliding tabs, resizable rail & inspector, shimmer skeleton & row hover actions', async () => {

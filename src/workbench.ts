@@ -1146,8 +1146,8 @@ export class PptWorkbench {
         }
         const fallbackContent = !content.trim() && !template && !skeletonSlides
           ? (lang === 'en'
-              ? `# ${title}\n\n## Key Headline Metrics\n- **Target attainment**: 98.5% (+4.2% QoQ)\n- **Delivery velocity**: 2.4x faster cycle\n- **Customer adoption**: 118% net retention\n\n## Core Execution Pillars\n- **Focused scope**: Prioritize highest-value workflows\n- **Standardized quality**: Automated checks before handoff\n- **Closed-loop review**: Weekly metric tracking\n\n## Next Steps & Milestones\n- Phase 1: Finalize pilot sign-off this week\n- Phase 2: Roll out across priority teams\n- Phase 3: Lock next-quarter targets`
-              : `# ${title}\n\n## 核心结果与关键指标\n- **关键目标达成率**：98.5%（环比提升 +4.2%）\n- **协同交付提效**：端到端周期缩短至原来的 2.4 倍速\n- **核心场景采纳率**：标杆团队留存率达 118%\n\n## 三大核心推进支柱\n- **聚焦高频刚需**：围绕最具价值的业务主链路集中投入\n- **标准化质量门禁**：统一输入规范与交付前核验清单\n- **量化闭环复盘**：按周追踪先行指标并快速纠偏\n\n## 推进排期与下一步行动\n- 第一阶段：本周完成试点方案确认与责任分工\n- 第二阶段：下月完成重点业务团队推广落地\n- 第三阶段：季度末完成量化成效复盘与沉淀`)
+              ? `# ${title}\n\n## Main message\n- What should the audience remember?\n- Why does this matter now?\n\n## Supporting evidence\n- Add a finding and its source.\n- Explain how it supports the message.\n\n## Next steps\n- Name the next action and its owner.\n- Add a target date or review point.`
+              : `# ${title}\n\n## 核心观点\n- 希望听众记住什么？\n- 为什么现在值得关注？\n\n## 事实与依据\n- 补充关键数据或案例，并注明来源。\n- 说明这些事实如何支持观点。\n\n## 下一步行动\n- 写下待办事项与负责人。\n- 补充目标日期或复盘节点。`)
           : content
         const created = await (engine.buildDeckAsync ?? engine.buildDeck)({
           title, theme, lang, outputDir: decksDir, cwd: storeDir, signal,

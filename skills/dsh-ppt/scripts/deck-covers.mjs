@@ -2,6 +2,7 @@
  * deck-covers.mjs —— dsh-ppt 海报级封面变体、实时章节议程过场与 Aesthetic Studio 样式模块（零外部依赖）。
  */
 
+import { usePrintCover, printCoverPptx, printCoverHtml, PRINT_COVER_CSS } from './deck-composition.mjs'
 import { relativeLuminance, mixHex } from './deck-themes.mjs'
 import {
   CANVAS_IN,
@@ -127,6 +128,7 @@ export function renderCoverPatternSvgHtml(pattern, theme) {
 }
 
 export function renderPosterCoverPptx(slide, ctx) {
+  if (usePrintCover(slide, ctx)) return printCoverPptx(ctx)
   const { coverVariant, title, subtitle, kicker, metaText, total, theme, langAttr, manifest, idBase, nextId } = ctx
   const ox = createOoxmlCtx(nextId, theme, langAttr), tk = theme.tokens
   const hasHeroPhoto = Boolean(slide?.image?.assetId || slide?.image?.src)
@@ -255,6 +257,7 @@ export function renderPosterCoverPptx(slide, ctx) {
 }
 
 export function renderPosterCoverHtml(slide, ctx) {
+  if (usePrintCover(slide, ctx)) return printCoverHtml(slide, ctx)
   const { coverVariant, title, subtitle, kicker, meta, total, langId, manifest, theme } = ctx
   const photoData = resolveCoverPhoto(slide, manifest)
   if (photoData) {
@@ -367,6 +370,7 @@ export function renderSectionAgendaHtml(slide, ctx) {
 }
 
 export const AESTHETIC_STUDIO_CSS = `
+${PRINT_COVER_CSS}
 .cover-shell.is-keynote-glow{position:relative;overflow:hidden;align-items:center;text-align:center;padding:clamp(36px,5vw,72px);border-radius:calc(var(--radius) * 1.4);background:linear-gradient(135deg,color-mix(in srgb,var(--bg) 88%,#020617),var(--bg) 58%,color-mix(in srgb,var(--bg) 84%,var(--accent)))}
 .cover-glow-orb{position:absolute;border-radius:50%;filter:blur(56px);pointer-events:none;opacity:.28}
 .cover-glow-orb.orb-a{width:440px;height:440px;top:-140px;right:-90px;background:radial-gradient(circle,var(--accent),transparent 70%)}
@@ -434,5 +438,5 @@ export const AESTHETIC_STUDIO_CSS = `
 .cover-pat-rings{background-image:radial-gradient(circle at 80% 50%,transparent 18%,color-mix(in srgb,var(--accent) 16%,transparent) 18.4%,transparent 18.8%,transparent 30%,color-mix(in srgb,var(--accent) 12%,transparent) 30.4%,transparent 30.8%,transparent 42%,color-mix(in srgb,var(--accent) 9%,transparent) 42.4%,transparent 42.8%)}
 .cover-shell.is-editorial-grid,.cover-shell.is-architectural,.cover-shell.is-keynote-glow,.cover-shell.is-inverted{position:relative}
 .cover-pat-svg{position:absolute;inset:0;width:100%;height:100%;pointer-events:none;z-index:0}
-.cover-shell.is-editorial-grid > :not(.cover-pat-svg),.cover-shell.is-architectural > :not(.cover-pat-svg),.cover-shell.is-keynote-glow > :not(.cover-pat-svg):not(.cover-glow-orb),.cover-shell.is-inverted > :not(.cover-pat-svg){position:relative;z-index:1}
+.cover-shell.is-editorial-grid > :not(.cover-pat-svg),.cover-shell.is-architectural > :not(.cover-pat-svg),.cover-shell.is-keynote-glow > :not(.cover-pat-svg):not(.cover-glow-orb),.cover-shell.is-inverted:not(.print-cover) > :not(.cover-pat-svg){position:relative;z-index:1}
 `

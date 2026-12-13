@@ -40,7 +40,8 @@ function PptCreateDialog({ open, busy, initialMode = 'create', error = '', onCle
     if (!open) { cancelPendingRead(); setForm(PPT_CREATE_INIT); return; }
     setDialogMode(initialMode || 'create');
     let cancelled = false;
-    action({ operation: 'catalog-meta', lang: languageOf() }).then(res => {
+    const controller = new AbortController();
+    action({ operation: 'catalog-meta', lang: languageOf() }, controller.signal).then(res => {
       if (!cancelled && res?.ok) {
         setMeta({
           themes: Array.isArray(res.themes) ? res.themes : [],
@@ -48,8 +49,8 @@ function PptCreateDialog({ open, busy, initialMode = 'create', error = '', onCle
           exemplars: Array.isArray(res.exemplars) ? res.exemplars : [],
         });
       }
-    }).catch(() => {});
-    return () => { cancelled = true; };
+    }).catch(e => { if (!cancelled) onError?.(e.message); });
+    return () => { cancelled = true; controller.abort(); };
   }, [open, initialMode]);
 
   React.useEffect(() => () => cancelPendingRead(), []);
@@ -59,15 +60,18 @@ function PptCreateDialog({ open, busy, initialMode = 'create', error = '', onCle
   const switchDialogMode = next => { cancelPendingRead(); onClearError?.(); setDialogMode(next); };
 
   function fillSampleOutline() {
-    const sampleTitle = form.title.trim() ? form.title : pptText('Q4 核心业务进展与下阶段规划', 'Q4 Business Progress & Next-Quarter Plan');
-    const sampleContent = languageOf() === 'en'
-      ? '# Q4 Business Progress & Next-Quarter Plan\n\n## Headline Metrics Exceeded Targets\n- **Quarterly ARR**: $18.5M (+42% YoY)\n- **Net Dollar Retention**: 118% across enterprise cohorts\n- **Deployment Cycle**: Reduced from 14 days to 5 days\n\n## End-to-End Value Chain Efficiency\n- **Demand Intake**: Automated qualification raised hit-rate to 64%\n- **Agile Delivery**: Standardized templates cut rework by 50%\n- **Customer Expansion**: 38% of accounts adopted multi-seat plans\n\n## Key Bottlenecks & Mitigations\n- Onboarding backlog in mid-market: Ship self-serve import wizard in W2\n- Cross-team handoff delays: Enforce single-owner milestone gates'
-      : '# Q4 核心业务进展与下阶段规划\n\n## 核心经营指标超额达成\n- **季度经常性收入**：突破 1.85 亿元（同比增长 +42%）\n- **净收入留存率 NRR**：提升至 118%，标杆续费率稳健\n- **平均交付周期**：由 14 天压缩至 5 天\n\n## 端到端业务价值链提效复盘\n- **需求准入**：分级筛选机制将有效立项率提升至 64%\n- **敏捷交付**：标准化母版与自动门禁减少 50% 返工\n- **规模增购**：38% 存量客户完成多模块扩购\n\n## 当前瓶颈与应对举措对比\n- 中腰部客户上手慢：下周上线一键导入向导与场景模板\n- 跨组联调周期长：建立单点责任人与双周里程碑卡点';
+    const sample = languageOf() === 'en'
+      ? "# Q4 results and next quarter’s priorities\n\n## Revenue grew as delivery times fell\n- **Subscription revenue**: $18.5M (+42% YoY)\n- **Net revenue retention**: Existing accounts reached 118%\n- **Delivery time**: Cut from 14 days to 5 days\n\n## Trials, delivery and expansion\n- **Conversion**: 64% of trial teams became paying customers\n- **Rework**: A shared checklist cut rework by 50%\n- **Expansion**: 38% of customers bought another module\n\n## Two priorities for next quarter\n- **Slow onboarding**: Release a guided import next week\n- **Handoff delays**: Name one delivery lead per project"
+      : "# Q4 经营回顾与下季计划\n\n## 收入增长，交付时间缩短\n- **季度订阅收入**：1.85 亿元（同比 +42%）\n- **净收入留存率**：老客户续费和增购后达到 118%\n- **平均交付周期**：由 14 天压缩至 5 天\n\n## 试用、交付与客户增购\n- **试用转化率**：64% 的试用团队购买了正式版\n- **返工减少**：统一交付清单后，返工次数减少 50%\n- **增购比例**：38% 的老客户增购了新模块\n\n## 下季度先解决两个问题\n- **新用户上手慢**：下周发布导入向导，减少手动录入\n- **跨组交接耗时**：每个项目指定一名交付负责人";
+    const firstBreak = sample.indexOf('\n');
+    const sampleTitle = form.title.trim() || sample.slice(2, firstBreak);
+    const sampleContent = '# ' + sampleTitle + sample.slice(firstBreak);
     setForm(prev => ({ ...prev, title: sampleTitle, content: sampleContent }));
   }
 
   function pickFile(file, { key, re, bad, err }) {
-    if (!file) { patch(key, null); return; }
+    if (!file || disabled) return;
+    patch(key, null);
     if (!re.test(file.name) || file.size > 24 * 1024 * 1024) { onError?.(bad); return; }
     readFileDataUrl(file, data => patch(key, { name: file.name, data }), err);
   }
@@ -94,119 +98,115 @@ function PptCreateDialog({ open, busy, initialMode = 'create', error = '', onCle
     });
   });
 
-  const renderThemeSelect = (suffix, label, autoLabel) => h('div', null,
-    h('label', { htmlFor: fieldId + '-' + suffix }, label),
-    h('select', { id: fieldId + '-' + suffix, value: form.theme, disabled, onChange: e => patch('theme', e.target.value) },
-      h('option', { value: 'auto' }, autoLabel),
-      meta.themes.map(th => h('option', { key: th.id, value: th.id }, (th.name || th.id) + (th.dark ? pptText(' · 深色', ' · Dark') : pptText(' · 浅色', ' · Light'))))));
-
-  const renderFileBox = ({ suffix, label, accept, file, onPick, onClear, clearLabel, drop, extra }) => h('div', {
+  const renderFileBox = ({ suffix, label, accept, file, onPick, onClear, clearLabel, extra }) => h('div', {
     className: 'ppt-create-refbox',
-    ...(drop ? { onDragOver: e => e.preventDefault(), onDrop: e => { e.preventDefault(); if (!disabled) onPick(e.dataTransfer?.files?.[0]); } } : {}),
+    onDragOver: e => e.preventDefault(),
+    onDrop: e => { e.preventDefault(); onPick(e.dataTransfer?.files?.[0]); },
   },
-    h('label', { htmlFor: fieldId + '-' + suffix }, label),
-    h('input', { id: fieldId + '-' + suffix, type: 'file', accept, disabled, onChange: e => { const f = e.target.files?.[0]; e.target.value = ''; onPick(f); } }),
+    h('label', { htmlFor: fieldId + '-' + suffix, className: 'ppt-file-picker' },
+      h(W.Icon, { name: file ? 'file' : 'upload', size: 20 }),
+      h('span', { 'aria-live': 'polite' }, file?.name || pptText('拖入文件，或点击选择', 'Drop a file or click to browse')),
+      h('small', null, file ? pptText('点击更换文件', 'Click to replace') : label),
+      h('input', { id: fieldId + '-' + suffix, type: 'file', accept, disabled, onChange: e => { const f = e.target.files?.[0]; e.target.value = ''; onPick(f); } })),
     file ? h('div', { className: 'ppt-create-refmeta' },
-      h('span', { className: 'w-tag' }, file.name),
-      extra || null,
-      h(W.Button, { size: 'sm', variant: 'ghost', icon: 'close', disabled, onClick: onClear }, clearLabel)) : null);
+      h(W.Button, { size: 'sm', variant: 'ghost', icon: 'close', disabled, onClick: onClear }, clearLabel),
+      extra || null) : null);
 
   const pptxAccept = '.pptx,application/vnd.openxmlformats-officedocument.presentationml.presentation';
   const modeTabs = [
-    ['create', pptText('从蓝图 / 大纲新建', 'New from blueprint / notes'), true],
-    ['office', pptText('导入 Excel / Word / PDF / HTML', 'Import Excel / Word / PDF / HTML'), Boolean(onImportOffice)],
-    ['import', pptText('导入 PPTX 翻新', 'Import & Modernize .pptx'), Boolean(onImport)],
+    ['create', pptText('写大纲', 'Outline'), true, 'edit'],
+    ['office', pptText('导入资料', 'Import'), Boolean(onImportOffice), 'file'],
+    ['import', pptText('翻新 PPTX', 'Restyle'), Boolean(onImport), 'slides'],
   ];
-  const dialogTitle = dialogMode === 'import' ? pptText('导入 PPTX 翻新', 'Import & Modernize .pptx')
-    : dialogMode === 'office' ? pptText('导入 Excel / Word / PDF / HTML 文档', 'Import Excel / CSV / Word / PDF / HTML')
-    : pptText('新建演示文稿', 'New presentation');
-
-  return h(W.Dialog, { className: 'pptw ppt-dialog', title: dialogTitle, closeLabel: pptText('关闭', 'Close'), busy: disabled, onClose },
+  const isOffice = dialogMode === 'office', isImport = dialogMode === 'import';
+  const needsFile = isOffice ? !form.officeFile?.data : isImport && !form.importFile?.data;
+  const footer = h(React.Fragment, null,
+    error ? h(W.Status, { tone: 'error' }, error) : null,
+    h('div', { className: 'ppt-submit-row' },
+      h(W.Button, { disabled, onClick: onClose }, pptText('取消', 'Cancel')),
+      h(W.Button, { variant: 'primary', icon: isOffice || isImport ? 'upload' : 'plus', disabled: disabled || needsFile,
+        onClick: isOffice ? submitOffice : isImport ? submitImport : submitCreate },
+        submitting ? pptText('正在生成…', 'Generating…') : isOffice ? pptText('导入并生成', 'Import file')
+          : isImport ? pptText('翻新演示文稿', 'Restyle PPTX') : pptText('生成演示文稿', 'Create presentation'))));
+  const picker = h(PptThemePicker, { themes: meta.themes, value: form.theme, change: id => patch('theme', id), disabled });
+  return h(W.Dialog, { className: 'pptw ppt-dialog ppt-create', title: pptText('新建演示文稿', 'New presentation'),
+    closeLabel: pptText('关闭', 'Close'), busy: disabled, onClose, footer },
     h('div', { className: 'ppt-create-wizard' },
-      h('div', { className: 'ppt-archetype-pills', role: 'tablist', 'aria-label': pptText('创建方式', 'Creation mode') },
-        modeTabs.filter(([, , show]) => show).map(([id, label]) => h('button', {
-          key: id, type: 'button', role: 'tab', className: 'ppt-pill',
-          'aria-selected': dialogMode === id ? 'true' : 'false', 'aria-pressed': dialogMode === id ? 'true' : 'false',
-          disabled, onClick: () => switchDialogMode(id),
-        }, label))),
-      error ? h(W.Status, { tone: 'error' }, error) : null,
+      h('div', { className: 'ppt-entry-modes', role: 'group', 'aria-label': pptText('创建方式', 'Creation mode') },
+        modeTabs.filter(([, , show]) => show).map(([id, label, , icon]) => h('button', {
+          key: id, type: 'button', 'aria-pressed': dialogMode === id, disabled, 'data-ppt-entry': id,
+          onClick: () => switchDialogMode(id),
+        }, h(W.Icon, { name: icon, size: 15 }), label))),
       fileReading ? h(W.Status, null, pptText('正在读取所选文件…', 'Reading selected file…')) : null,
       dialogMode === 'office' ? h(React.Fragment, null,
-        h('p', { className: 'muted' }, pptText('拖拽或上传 .html 网页简报、.xlsx / .csv / .tsv 数据表、.docx 报告或 .pdf 文档（≤24 MiB），自动识别 KPI、图表、表格与章节结构并生成多页演示文稿。', 'Drop or upload an .html briefing, .xlsx / .csv / .tsv workbook, .docx report, or .pdf document (≤24 MiB) to auto-profile KPIs, charts, tables, and narrative slides.')),
+        h('small', null, pptText('按文档章节拆页，或把表格中的数据做成图表。', 'Turn document sections into slides or spreadsheet data into charts.')),
         renderFileBox({
-          suffix: 'office-file', accept: '.xlsx,.csv,.tsv,.docx,.pdf,.html,.htm', file: form.officeFile, drop: true,
-          label: pptText('拖拽或选择 .html / .xlsx / .csv / .tsv / .docx / .pdf 文件（≤24 MiB）', 'Drop or choose .html / .xlsx / .csv / .tsv / .docx / .pdf (≤24 MiB)'),
+          suffix: 'office-file', accept: '.xlsx,.csv,.tsv,.docx,.pdf,.html,.htm', file: form.officeFile,
+          label: 'XLSX · CSV · TSV · DOCX · PDF · HTML  (≤24 MiB)',
           onPick: f => pickFile(f, { key: 'officeFile', re: /\.(xlsx|csv|tsv|docx|pdf|html|htm)$/i, bad: pptText('请选择 24 MiB 以内的 .html、.xlsx、.csv、.tsv、.docx 或 .pdf 文件。', 'Choose an .html, .xlsx, .csv, .tsv, .docx, or .pdf file up to 24 MiB.'), err: pptText('无法读取文档，请重试。', 'Could not read the document.') }),
           onClear: () => patch('officeFile', null), clearLabel: pptText('移除文件', 'Clear'),
         }),
-        h('div', { className: 'ppt-create-grid' },
-          renderThemeSelect('office-theme', pptText('视觉主题（24 套大师主题）', 'Visual theme (24 curated themes)'), pptText('自动导演智能匹配', 'Auto-Director match')),
-          h('div', null,
-            h('label', { htmlFor: fieldId + '-office-mins' }, pptText('目标演讲时长（分钟，可选）', 'Target duration (min, optional)')),
-            h(W.Input, { id: fieldId + '-office-mins', type: 'number', min: 1, max: 240, value: form.targetMinutes, disabled, placeholder: '10', onChange: e => patch('targetMinutes', e.target.value) }))),
-        h('div', { className: 'w-toolbar' },
-          h(W.Button, { variant: 'primary', icon: 'upload', disabled: disabled || !form.officeFile?.data, onClick: submitOffice }, submitting ? pptText('正在剖析文档并生成工程…', 'Profiling & building deck…') : pptText('立即导入并生成演示文稿', 'Import & build presentation')),
-          h(W.Button, { variant: 'ghost', disabled, onClick: onClose }, pptText('取消', 'Cancel'))))
+        h('div', null,
+          h('label', { htmlFor: fieldId + '-office-mins' }, pptText('目标演讲时长（分钟，可选）', 'Target duration (min, optional)')),
+          h(W.Input, { id: fieldId + '-office-mins', type: 'number', min: 1, max: 240, value: form.targetMinutes, disabled, placeholder: '10', onChange: e => patch('targetMinutes', e.target.value) })),
+        picker)
       : dialogMode === 'import' ? h(React.Fragment, null,
-        h('p', { className: 'muted' }, pptText('上传外部 .pptx（≤24 MiB），自动提取每页文字、表格、原生图表、图片与演讲备注并重排版为可编辑工程，同时生成演讲讲义（.handout.md）。', 'Upload an external .pptx (≤24 MiB) to extract slides, tables, live charts, images, and speaker notes into an editable dsh-ppt project with speaker handout (.handout.md).')),
+        h('small', null, pptText('提取文字、表格、图表、图片和备注，生成可编辑的新项目与讲义。', 'Extract text, tables, charts, images and notes into a new project with a handout.')),
         renderFileBox({
           suffix: 'import-file', accept: pptxAccept, file: form.importFile,
-          label: pptText('选择需要导入翻新的 .pptx 文件（≤24 MiB）', 'Choose a .pptx file to import & modernize (≤24 MiB)'),
+          label: 'PowerPoint · PPTX  (≤24 MiB)',
           onPick: f => pickFile(f, { key: 'importFile', re: /\.pptx$/i, bad: pptText('请选择 24 MiB 以内的 .pptx 文件。', 'Choose a .pptx file up to 24 MiB.'), err: pptText('无法读取 PPTX 文件，请重试。', 'Could not read the PPTX file.') }),
           onClear: () => patch('importFile', null), clearLabel: pptText('移除文件', 'Clear'),
         }),
-        h('div', { className: 'ppt-create-grid' },
-          h('div', null,
-            h('label', { htmlFor: fieldId + '-import-mode' }, pptText('翻新视觉策略', 'Visual refurbishment mode')),
-            h('select', { id: fieldId + '-import-mode', value: form.preserveSourceTheme ? 'preserve' : 'modernize', disabled, onChange: e => patch('preserveSourceTheme', e.target.value === 'preserve') },
-              h('option', { value: 'modernize' }, pptText('自动焕新现代主题 (Auto-Modernize Theme)', 'Auto-Modernize Theme')),
-              h('option', { value: 'preserve' }, pptText('保留原稿品牌配色 (Keep Original Brand Colors)', 'Keep Original Brand Colors')))),
-          !form.preserveSourceTheme ? renderThemeSelect('import-theme', pptText('目标主题（24 套大师主题）', 'Target theme (24 curated themes)'), pptText('自动导演智能匹配', 'Auto-Director match')) : null),
-        h('div', { className: 'w-toolbar' },
-          h(W.Button, { variant: 'primary', icon: 'upload', disabled: disabled || !form.importFile?.data, onClick: submitImport }, submitting ? pptText('正在解析并翻新 PPTX…', 'Importing & modernizing…') : pptText('立即导入并生成工程', 'Import & modernize deck')),
-          h(W.Button, { variant: 'ghost', disabled, onClick: onClose }, pptText('取消', 'Cancel'))))
+        h('div', null,
+          h('label', { htmlFor: fieldId + '-import-mode' }, pptText('配色方式', 'Colors')),
+          h('select', { id: fieldId + '-import-mode', value: form.preserveSourceTheme ? 'preserve' : 'modernize', disabled, onChange: e => patch('preserveSourceTheme', e.target.value === 'preserve') },
+            h('option', { value: 'modernize' }, pptText('使用新主题', 'Use a new theme')),
+            h('option', { value: 'preserve' }, pptText('保留原稿配色', 'Keep original colors')))),
+        !form.preserveSourceTheme ? picker : null)
       : h(React.Fragment, null,
-        h('p', { className: 'muted' }, pptText('任选一种方式即可生成：选行业蓝图快速起稿、粘贴 Markdown/要点自动排布多版式，或上传公司 .pptx 一键复刻配色与页面骨架。', 'Start from an industry blueprint, paste rough Markdown notes for auto-layout choreography, or upload a reference .pptx to absorb its style and slide structure.')),
         h('label', { htmlFor: fieldId + '-title' }, pptText('演示文稿标题', 'Presentation title')),
-        h(W.Input, { id: fieldId + '-title', value: form.title, disabled, maxLength: 200, placeholder: pptText('例如：2026 Q4 研发效能复盘与规划', 'e.g. Q4 Engineering Review & Roadmap'), onChange: e => patch('title', e.target.value) }),
-        h('div', { className: 'ppt-create-grid' },
-          h('div', null,
-            h('label', { htmlFor: fieldId + '-exemplar' }, pptText('标杆范本契约（20 套精选含开源蒸馏 + 已吸收）', 'Gold Exemplar Contract (20 curated + absorbed)')),
-            h('select', { id: fieldId + '-exemplar', value: form.exemplar, disabled, onChange: e => patch('exemplar', e.target.value) },
-              h('option', { value: '' }, pptText('自动防退化升维（不限定单一范本）', 'Auto anti-slop upgrade (no fixed exemplar)')),
-              h('option', { value: 'auto' }, pptText('智能路由匹配最佳标杆范本（Auto Exemplar）', 'Auto-match best Gold Exemplar (auto)')),
-              meta.exemplars.map(ex => h('option', { key: ex.id, value: ex.id }, (languageOf() === 'en' ? (ex.enName || ex.name) : ex.name) + (ex.source === 'workspace' ? pptText(' · 已吸收', ' · Absorbed') : ex.source === 'github-curated' ? pptText(' · 开源蒸馏', ' · OSS') : '') + ' (' + (ex.slideCount || 0) + pptText('页)', 'p)')))),
-            form.exemplar ? h(W.Checkbox, { checked: form.alignOrder, disabled, onChange: next => patch('alignOrder', next), label: pptText('按标杆叙事弧线自动重排草稿页序', 'Auto-align draft slide order to exemplar narrative arc') }) : null),
-          h('div', null,
-            h('label', { htmlFor: fieldId + '-tpl' }, pptText('行业场景蓝图（可选，20 套）', 'Scenario blueprint (optional, 20 built-in)')),
-            h('select', { id: fieldId + '-tpl', value: form.template, disabled, onChange: e => patch('template', e.target.value) },
-              h('option', { value: '' }, pptText('不限蓝图（按大纲自动升维版式）', 'Auto-choreograph from outline')),
-              meta.templates.map(tp => h('option', { key: tp.id, value: tp.id }, tp.name + ' (' + tp.id + ')'))))),
-        renderThemeSelect('theme', pptText('视觉主题（24 套大师主题）', 'Visual theme (24 curated themes)'), pptText('自动导演匹配（选范本时优先继承范本主题）', 'Auto-Director match (inherits exemplar theme)')),
+        h(W.Input, { id: fieldId + '-title', value: form.title, disabled, maxLength: 200, placeholder: pptText('例如：季度业务复盘', 'e.g. Q4 Engineering Review & Roadmap'), onChange: e => patch('title', e.target.value) }),
         h('div', { className: 'ppt-create-head-row' },
-          h('label', { htmlFor: fieldId + '-content' }, pptText('汇报材料或 Markdown 大纲（可选，用 ## 分页、- 写要点）', 'Outline or Markdown notes (optional; use ## for slides, - for bullets)')),
-          h(W.Button, { size: 'sm', variant: 'ghost', icon: 'sparkles', disabled, onClick: fillSampleOutline }, pptText('填入示例大纲', 'Fill sample outline'))),
+          h('label', { htmlFor: fieldId + '-content' }, pptText('大纲或材料（选填）', 'Outline or notes (optional)')),
+          !form.content.trim() ? h('button', { type: 'button', className: 'ppt-text-button', disabled, onClick: fillSampleOutline }, pptText('＋ 填入示例', '+ Sample')) : null),
         h('textarea', {
-          id: fieldId + '-content', rows: 6, disabled, maxLength: 200000, value: form.content,
-          placeholder: pptText('# 汇报标题\n\n## 核心结论句（自动识别指标升格 KPI 卡片）\n- **关键指标**：达成 118%\n\n## 痛点与对策对比\n- 原流程耗时高：上线自动化门禁缩短 50%', '# Deck Title\n\n## Action Title Slide\n- **Metric**: 118% net retention'),
+          id: fieldId + '-content', rows: 4, disabled, maxLength: 200000, value: form.content,
+          placeholder: pptText('粘贴已有材料，或直接写要点…\n\n## 本季进展\n- 关键成果和数据', 'Paste your notes here…\n\n## Progress\n- Results and metrics'),
           onChange: e => patch('content', e.target.value),
         }),
-        renderFileBox({
-          suffix: 'ref', accept: pptxAccept, file: form.refFile,
-          label: pptText('可选：上传参考 .pptx 吸收配色、Logo 与版式骨架（≤24 MiB）', 'Optional: upload reference .pptx to absorb brand & slide skeleton (≤24 MiB)'),
-          onPick: f => pickFile(f, { key: 'refFile', re: /\.pptx$/i, bad: pptText('请选择 24 MiB 以内的 .pptx 参考文件。', 'Choose a reference .pptx file up to 24 MiB.'), err: pptText('无法读取参考 PPTX，请重试。', 'Could not read the reference PPTX.') }),
-          onClear: () => patch('refFile', null), clearLabel: pptText('移除参考文件', 'Clear'),
-          extra: h(React.Fragment, null,
-            h(W.Checkbox, { checked: form.cloneStructure, disabled, onChange: next => patch('cloneStructure', next), label: pptText('同时复刻该 PPTX 的逐页版式序列与母版骨架', 'Also clone per-slide layout sequence & master skeleton') }),
-            h(W.Checkbox, { checked: form.useTemplateMaster, disabled, onChange: next => patch('useTemplateMaster', next), label: pptText('保留并套用公司原模板母版（原生 slideMaster 直出，默认关闭）', 'Apply Corporate Template Master (native slideMaster export, default OFF)') }),
-            form.useTemplateMaster ? h('select', { 'aria-label': pptText('企业模板母版模式', 'Template master mode'), value: form.templateMasterMode, disabled, onChange: e => patch('templateMasterMode', e.target.value) },
-              h('option', { value: 'native-master' }, pptText('原生母版直出（推荐 · PowerPoint 母版视图可编辑）', 'Native slideMaster (Recommended · Editable in PowerPoint)')),
-              h('option', { value: 'overlay' }, pptText('同构底图模式（轻量稳健 · HTML/PPTX 双端 1:1）', 'Isomorphic Overlay (Lightweight · 1:1 HTML/PPTX Parity)'))) : null),
-        }),
-        h('div', { className: 'w-toolbar' },
-          h(W.Button, { variant: 'primary', icon: 'plus', disabled, onClick: submitCreate }, submitting ? pptText('正在生成三件套…', 'Generating HTML & PPTX…') : pptText('立即生成演示文稿', 'Create presentation')),
-          onCreateDemo ? h(W.Button, { icon: 'sparkles', disabled, onClick: () => runSubmit(onCreateDemo) }, pptText('一键体验旗舰示例', 'Load Flagship Demo')) : null,
-          h(W.Button, { variant: 'ghost', disabled, onClick: onClose }, pptText('取消', 'Cancel'))))));
+        h('small', null, pptText('支持 Markdown，用 ## 开始新的一页。', 'Use ## to start a new slide in Markdown.')),
+        picker,
+        h('details', null,
+          h('summary', null, pptText('行业蓝图与范本', 'Blueprint and exemplar'), h('small', null, form.template || form.exemplar || pptText('自动选择', 'Automatic'))),
+          h('div', { className: 'ppt-create-grid' },
+            h('div', null,
+              h('label', { htmlFor: fieldId + '-exemplar' }, pptText('参考范本', 'Gold Exemplar Contract (20 curated + absorbed)')),
+              h('select', { id: fieldId + '-exemplar', value: form.exemplar, disabled, onChange: e => patch('exemplar', e.target.value) },
+                h('option', { value: '' }, pptText('按内容自动排版', 'Use the outline')),
+                h('option', { value: 'auto' }, pptText('自动匹配范本', 'Match an exemplar')),
+                meta.exemplars.map(ex => h('option', { key: ex.id, value: ex.id }, (languageOf() === 'en' ? (ex.enName || ex.name) : ex.name) + (ex.source === 'workspace' ? pptText(' · 已吸收', ' · Absorbed') : ex.source === 'github-curated' ? pptText(' · 开源蒸馏', ' · OSS') : '') + ' (' + (ex.slideCount || 0) + pptText('页)', 'p)')))),
+              form.exemplar ? h(W.Checkbox, { checked: form.alignOrder, disabled, onChange: next => patch('alignOrder', next), label: pptText('按范本调整页面顺序', 'Follow the original slide order') }) : null),
+            h('div', null,
+              h('label', { htmlFor: fieldId + '-tpl' }, pptText('行业蓝图', 'Scenario blueprint')),
+              h('select', { id: fieldId + '-tpl', value: form.template, disabled, onChange: e => patch('template', e.target.value) },
+                h('option', { value: '' }, pptText('使用自己的大纲', 'Use my outline')),
+                meta.templates.map(tp => h('option', { key: tp.id, value: tp.id }, tp.name + ' (' + tp.id + ')')))))),
+        h('details', null,
+          h('summary', null, pptText('使用参考 PPTX', 'Use reference PPTX'), h('small', null, form.refFile?.name || pptText('配色和版式', 'Colors and layout'))),
+          renderFileBox({
+            suffix: 'ref', accept: pptxAccept, file: form.refFile,
+            label: pptText('参考 PPTX · 提取配色和版式（≤24 MiB）', 'PPTX for colors and layouts (≤24 MiB)'),
+            onPick: f => pickFile(f, { key: 'refFile', re: /\.pptx$/i, bad: pptText('请选择 24 MiB 以内的 .pptx 参考文件。', 'Choose a reference .pptx file up to 24 MiB.'), err: pptText('无法读取参考 PPTX，请重试。', 'Could not read the reference PPTX.') }),
+            onClear: () => patch('refFile', null), clearLabel: pptText('移除参考文件', 'Clear'),
+            extra: h(React.Fragment, null,
+              h(W.Checkbox, { checked: form.cloneStructure, disabled, onChange: next => patch('cloneStructure', next), label: pptText('沿用参考文件的版式顺序', 'Follow the original layout sequence') }),
+              h(W.Checkbox, { checked: form.useTemplateMaster, disabled, onChange: next => patch('useTemplateMaster', next), label: pptText('保留并套用公司原模板母版', 'Apply Corporate Template Master') }),
+              form.useTemplateMaster ? h('select', { 'aria-label': pptText('企业模板母版模式', 'Template master mode'), value: form.templateMasterMode, disabled, onChange: e => patch('templateMasterMode', e.target.value) },
+                h('option', { value: 'native-master' }, pptText('原生母版，可在 PowerPoint 中编辑', 'Native master (editable in PowerPoint)')),
+                h('option', { value: 'overlay' }, pptText('作为背景使用', 'Use as background'))) : null),
+          })),
+        onCreateDemo ? h(W.Button, { variant: 'ghost', icon: 'slides', disabled, onClick: () => runSubmit(onCreateDemo) }, pptText('先体验完整示例', 'Try the full sample deck')) : null)));
 }
 
 function pptSlideAddOptions() {
@@ -285,6 +285,7 @@ function PptLightbox({ project, selected, busy, imagePending, dirty, dataDirty, 
     const roleGradCss = (!roleBgData && roleSpec?.bgGradient?.stops?.length >= 2)
       ? `linear-gradient(${Math.round((Number(roleSpec.bgGradient.angle) || 0) + 90)}deg, ${roleSpec.bgGradient.stops.map(st => `${st.color} ${Math.round((Number(st.pos) > 1 ? Number(st.pos) : Number(st.pos) * 100))}%`).join(', ')})`
       : '';
+    const tokens = !roleSpec && !project.brand && project.themes?.find(th => th.id === project.theme)?.tokens;
     const filmStyle = roleSpec ? {
       backgroundColor: roleSpec.bgColor || undefined,
       color: roleSpec.dark ? '#F8FAFC' : '#0F172A',
@@ -294,11 +295,17 @@ function PptLightbox({ project, selected, busy, imagePending, dirty, dataDirty, 
       '--w-border': roleSpec.dark ? 'rgba(248,250,252,0.22)' : 'rgba(15,23,42,0.14)',
       '--w-bg': roleSpec.dark ? 'rgba(15,23,42,0.55)' : 'rgba(255,255,255,0.78)',
       ...(roleBgData ? { backgroundImage: `url(${roleBgData})`, backgroundSize: 'cover', backgroundPosition: 'center' } : (roleGradCss ? { backgroundImage: roleGradCss } : {})),
+    } : tokens ? {
+      background: tokens.canvas, color: tokens.inkPrimary, '--w-text': tokens.inkPrimary, '--w-muted': tokens.inkSecondary,
+      '--w-border': tokens.hairline, '--w-bg': tokens.surface1, '--w-accent': tokens.accentText,
     } : undefined;
     const mermaidPreview = row.mermaid ? (String(row.mermaid).split('\n').map(l => l.trim()).find(l => l && !/^(flowchart|graph|sequenceDiagram|stateDiagram|classDiagram|erDiagram|gantt|mindmap)\b/i.test(l)) || String(row.mermaid).split('\n')[0] || 'mermaid') : '';
-    return h('div', { className: 'ppt-film-inner', 'data-layout': row.layout || 'bullets', 'data-has-master': roleSpec ? 'true' : undefined, style: filmStyle },
+    if (row.layout === 'cover' && !row.variant && !row.coverPattern && !row.image && !row.chrome && !row.background && !project.taste && tokens && Object.hasOwn(PPT_PRINTS, project.theme)) {
+      return h(PptSwatch, { id: project.theme, title: row.title });
+    }
+    return h('div', { className: 'ppt-film-inner', 'data-layout': row.layout || 'bullets', 'data-themed': tokens ? 'true' : undefined, 'data-variant': tokens && items.length === 3 ? row.variant : undefined, 'data-has-master': roleSpec ? 'true' : undefined, style: filmStyle },
       h('div', { className: 'ppt-film-head' },
-        row.kicker ? h('span', { className: 'ppt-film-kicker' }, row.kicker) : null,
+        row.kicker && row.kicker !== row.title ? h('span', { className: 'ppt-film-kicker' }, row.kicker) : null,
         h('div', { className: 'ppt-film-title', 'data-dsh-serif': '' }, row.title || t('未命名页')),
         row.subtitle ? h('p', { className: 'ppt-film-sub' }, row.subtitle) : null),
       h('div', { className: 'ppt-film-body' },
@@ -412,5 +419,36 @@ const PPT_WORKBENCH_CSS = `
 @media(prefers-reduced-motion:no-preference){.ppt-workbench .ppt-lightbox-slide,.ppt-workbench .ppt-lightbox-film{transition:transform 160ms var(--dsh-ease-out,ease-out),box-shadow 160ms var(--dsh-ease-out,ease-out),border-color 160ms ease}.ppt-workbench .ppt-lightbox-slide:hover{transform:translateY(-2px)}}
 .ppt-workbench.ppt-in-project>.dsh-header{gap:6px;padding-inline:10px}.ppt-workbench.ppt-in-project>.dsh-header .dsh-header-leading{gap:6px}.ppt-workbench.ppt-in-project>.dsh-header .dsh-header-title{max-width:118px;overflow:hidden;text-overflow:ellipsis}.ppt-workbench.ppt-in-project>.dsh-header .w-tabs>button{padding:4px 7px;gap:4px;font-size:12px;flex:none}.ppt-workbench.ppt-in-project>.dsh-header .w-header-actions{gap:4px}.ppt-workbench.ppt-in-project>.dsh-header .w-header-actions .w-button:not(.w-icon-button){padding:4px 8px;font-size:12px;gap:4px}
 @container dsh-workbench (max-width:1260px){.ppt-workbench.ppt-in-project>.dsh-header{flex-wrap:wrap;height:auto;min-height:48px;padding-block:6px;row-gap:6px;overflow:visible}.ppt-workbench.ppt-in-project>.dsh-header>.dsh-header-leading{flex:0 1 auto;max-width:100%;overflow:visible;flex-wrap:wrap;gap:6px 8px}.ppt-workbench.ppt-in-project>.dsh-header .dsh-header-tabs{flex:0 1 auto;overflow:visible}.ppt-workbench.ppt-in-project>.dsh-header .w-tabs{flex-wrap:wrap;overflow:visible}.ppt-workbench.ppt-in-project>.dsh-header>.w-header-actions{margin-inline-start:auto;flex-wrap:wrap;gap:4px}}
-@container dsh-workbench (max-width:560px){.ppt-workbench .ppt-lightbox-grid{grid-template-columns:1fr}}
+@container dsh-workbench (max-width:1260px){
+  .ppt-workbench.ppt-in-project>.dsh-header>.w-header-actions{max-width:100%;min-width:0}
+}
+@container dsh-workbench (max-width:760px){
+  /* The medium layout wraps rows. A wrapped column would put the preview and
+     inspector to the right of the rail when the host fixes the page height. */
+  .ppt-workbench .ppt-editor{flex:none;flex-wrap:nowrap}
+  .ppt-workbench .ppt-canvas-region{flex:none;width:100%}
+  .ppt-workbench .ppt-page-rail{gap:6px;padding:6px 0}
+  .ppt-workbench .ppt-inspector{overflow:visible}
+  .ppt-workbench .ppt-inspector>*{min-width:0;max-width:100%}
+  .ppt-workbench .ppt-editor-modemeta>span:not(.ppt-lightbox-badge){display:none}
+  .ppt-workbench .ppt-editor-modebar{margin:0;padding:5px 7px}
+  .ppt-workbench.ppt-in-project>.dsh-header .dsh-header-brand{max-width:100%}
+  .ppt-workbench.ppt-in-project>.dsh-header .dsh-header-title{min-width:0}
+  .ppt-workbench.ppt-in-project>.dsh-header>.w-header-actions{margin-inline-start:0}
+}
+.ppt-workbench .ppt-project-actions{display:contents}
+@container dsh-workbench (max-width:560px){
+  .ppt-workbench.ppt-in-project[data-main=true]>.dsh-header{padding-inline-start:max(12px,calc(10px + var(--dsh-frame-leading-clearance,0px) - var(--dsh-frame-top-clearance,0px)))}
+  .ppt-workbench.ppt-in-project>.dsh-header>.w-header-actions{width:100%}
+  .ppt-workbench .ppt-project-actions{display:flex;flex-wrap:wrap;align-items:center;width:100%;gap:4px}
+  .ppt-workbench .ppt-project-actions .w-button:not(.w-icon-button){flex:1 1 auto}
+  .ppt-workbench .ppt-lightbox-grid{grid-template-columns:minmax(0,1fr)}
+  .ppt-workbench.ppt-in-project>.dsh-header .w-tabs>button{padding:5px 4px}
+  .ppt-workbench.ppt-in-project>.dsh-header .w-tabs>button svg,
+  .ppt-workbench .ppt-project-actions .w-button:not(.w-icon-button)>svg,
+  .ppt-workbench .ppt-project-actions .w-button:not(.w-icon-button)>span:has(>svg){display:none}
+  .ppt-workbench.ppt-in-project>.dsh-header .w-header-actions .w-button:not(.w-icon-button){padding:5px 7px}
+  .ppt-workbench .ppt-mode-btn{padding-inline:7px!important}
+  .ppt-workbench .ppt-preview-tools .w-button{padding:4px 6px}
+}
 `;

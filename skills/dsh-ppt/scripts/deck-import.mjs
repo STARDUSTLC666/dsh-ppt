@@ -441,7 +441,7 @@ function extractSlideImages(lib, pres, slideShapes, slideIndex, slidePartName, s
 // Text Shapes & Archetype Inference
 // ---------------------------------------------------------------------------
 
-function extractTextShapes(lib, slideShapes, slideW, slideH) {
+function extractTextShapes(lib, slideShapes, slideW, slideH, deckTitle) {
   const textShapes = []
   for (const shape of slideShapes) {
     try {
@@ -456,10 +456,22 @@ function extractTextShapes(lib, slideShapes, slideW, slideH) {
     if (paragraphs.length === 0) continue
     const bounds = getBoundsNorm(lib, shape, slideW, slideH)
     const plainJoined = paragraphs.map((p) => p.plain).join(' ').trim()
+    // Editorial folios sit above, not below, the headline. Do not discard
+    // user text just because someone renamed its shape to "Page number".
+    if (shapeName === 'Page number' && /^\d{1,3}\s*\/\s*\d{1,3}$/.test(plainJoined)) continue
+    if (shapeName === 'Cover Editorial Colophon' && /^(?:共\s*\d+\s*页|\d+\s+SLIDES|(?:EDITION|图谱篇幅)\s*·\s*\d+\s*(?:SLIDES|页))$/i.test(plainJoined)) continue
     if (bounds.y > 0.86 && plainJoined.length <= 16 && /^(?:\d{1,3}(?:\s*\/\s*\d{1,3})?|page\s*\d+|第\s*\d+\s*页)$/i.test(plainJoined)) continue
     textShapes.push({ phType, shapeName, bounds, paragraphs, plainJoined, maxSizePt: Math.max(...paragraphs.map((p) => p.maxSizePt || 0), 0) })
   }
-  return textShapes
+  // Beamer repeats the deck and chapter titles in the bottom band. Only
+  // drop those exact duplicates. A source or a presenter's edit is content.
+  const headings = new Set(textShapes.filter(s => s.shapeName === 'Title' || s.shapeName === 'Kicker').map(s => s.plainJoined))
+  return textShapes.filter(({ bounds, shapeName, plainJoined }) => {
+    if (bounds.y < .9) return true
+    if (shapeName === 'Beamer zone left') return plainJoined !== deckTitle
+    if (shapeName === 'Beamer zone chapter') return !headings.has(plainJoined)
+    return true
+  })
 }
 
 function shapeToCardItem(shapeObj) {
@@ -488,7 +500,56 @@ function detectKpiItem(card) {
   return { title: label || card.title, value, ...(card.text && card.text !== value ? { text: card.text } : {}) }
 }
 
+// DSH exports use a stable selection-pane name for each editable text box.
+// Consume a group only if *all* non-empty boxes are accounted for. Extra,
+// renamed or duplicated shapes must go through the general importer instead.
+function readNamedLayout(raw) {
+  if (raw.tables.length || raw.images.length || raw.charts.length) return null
+  const boxes = new Map(raw.textShapes.map(shape => [shape.shapeName, shape]))
+  if (boxes.size !== raw.textShapes.length || !boxes.has('Title')) return null
+  const take = name => {
+    const shape = boxes.get(name)
+    boxes.delete(name)
+    return shape?.plainJoined || ''
+  }
+  const title = take('Title'), kicker = take('Kicker'), notes = raw.notes
+  const base = { title, ...(kicker && { kicker }), ...(notes && { notes }), ...(raw.hidden && { hidden: true }) }
+  if (boxes.has('Recap index 1')) {
+    const subtitle = take('Subtitle'), items = []
+    for (let i = 1; i <= 3 && boxes.has('Recap index ' + i); i++) {
+      const tag = take('Recap index ' + i), label = take('CTA Card ' + i), text = take('Recap detail ' + i)
+      if (!label) return null
+      items.push({ tag, title: label, ...(text && { text }) })
+    }
+    return boxes.size ? null : { ...base, layout: 'closing', variant: 'recap', subtitle, items }
+  }
+  const hero = boxes.has('KPI Hero Value')
+  if (!hero && !boxes.has('KPI Value 1')) return null
+  const source = take('Footer source')
+  const caption = take('Takeaway box')
+  if (source) base.source = source
+  if (caption) base.takeaway = caption.replace(/^(?:核心结论：|Key Takeaway:|[—▸])\s*/i, '') || caption
+  const items = []
+  for (let i = 1; i <= 4; i++) {
+    const prefix = hero ? (i === 1 ? 'KPI Hero' : 'KPI Sat') : 'KPI'
+    const suffix = hero ? (i === 1 ? '' : ' ' + (i - 1)) : ' ' + i
+    const satellite = hero && i > 1
+    const value = take(prefix + (satellite ? ' Val' : ' Value') + suffix)
+    if (!value) break
+    const delta = take(prefix + ' Delta' + suffix)
+    const paragraphs = boxes.get('Card ' + i)?.paragraphs || []
+    const label = satellite ? paragraphs[0]?.plain : take(prefix + ' Label' + suffix)
+    if (!label) return null
+    boxes.delete('Card ' + i)
+    const text = paragraphs.slice(satellite ? 1 : 0).map(p => p.markdown).join(' ')
+    items.push({ title: label, value, ...(text && { text }), ...(delta && { delta }) })
+  }
+  return boxes.size || !items.length ? null : { ...base, layout: 'kpi', variant: hero ? 'spotlight' : raw.framelessKpi ? 'frameless' : 'grid', items }
+}
+
 function classifyAndBuildSlide(raw, slideIndex, totalSlides) {
+  const named = readNamedLayout(raw)
+  if (named) return named
   const { textShapes, tables, charts, images, notes } = raw
   // 1) Pick Title shape (CAUGHT_BUG #7: never let oversized KPI metric numerals like 46pt '99%' steal the top title)
   let titleShape = textShapes.find((s) => s.phType === 'ctrtitle' || s.phType === 'title') || null
@@ -569,7 +630,8 @@ function classifyAndBuildSlide(raw, slideIndex, totalSlides) {
     return { ...base, layout: center < 0.5 ? 'image-left' : 'image-right', image: { src: img.src, alt: img.alt, fit: img.fit }, ...(bullets.length > 0 ? { bullets: bullets.slice(0, 5) } : {}) }
   }
   if (slideIndex === 0 && (titleShape?.phType === 'ctrtitle' || (bodyShapes.length <= 1 && bullets.length <= 2))) {
-    return { ...base, layout: 'cover', ...(bullets.length > 0 && !base.subtitle ? { subtitle: bullets.join(' · ') } : {}) }
+    const extra = bullets.join(' · ')
+    return { ...base, layout: 'cover', ...(extra && { [base.subtitle ? 'text' : 'subtitle']: extra }) }
   }
   if (slideIndex === totalSlides - 1 && totalSlides >= 3 && ((bodyShapes.length <= 1 && bullets.length <= 2) || /谢谢|感谢|Q\s*&\s*A|Thank|Contact|Next\s*Step/i.test(title))) {
     return { ...base, layout: 'closing', ...(bullets.length > 0 ? { bullets } : {}) }
@@ -640,6 +702,8 @@ export async function extractPptxSlides(options = {}) {
   if (rawSlides.length === 0) fail('PPTX 文件中没有任何幻灯片页面', 'PPTX contains no slides')
 
   const rawSize = lib.getSlideSize(pres)
+  let coreTitle = ''
+  try { coreTitle = String(lib.getCoreProperties?.(pres)?.title || '').trim() } catch { /* ignore */ }
   const slideW = rawSize?.width ?? 12192000, slideH = rawSize?.height ?? 6858000
   const extractedAssets = []
   const ctx = { imageInfoCache: new Map(), mediaByName: null }
@@ -653,7 +717,7 @@ export async function extractPptxSlides(options = {}) {
     const slideRels = parseRelationshipsMap(safeReadPartText(lib, pres, relsPathForPart(slidePartName)))
     const slideShapes = flattenShapes(lib, lib.getSlideShapes(slide))
 
-    const textShapes = extractTextShapes(lib, slideShapes, slideW, slideH)
+    const textShapes = extractTextShapes(lib, slideShapes, slideW, slideH, coreTitle)
     const tables = extractSlideTablesNormalized(lib, slide, slideXml)
     const charts = extractSlideChartsNormalized(lib, pres, slide, slidePartName, slideRels, slideW, slideH)
     const images = extractSlideImages(lib, pres, slideShapes, idx, slidePartName, slideRels, slideW, slideH, assetOutDir, extractedAssets, ctx)
@@ -663,12 +727,11 @@ export async function extractPptxSlides(options = {}) {
     if (!hidden && /<p:sld\b[^>]*\bshow=["']0["']/.test(slideXml)) hidden = true
 
     chartCount += charts.length; tableCount += tables.length; if (notes) notesCount += 1
-    return { textShapes, tables, charts, images, notes, hidden }
+    const framelessKpi = /<p:cNvPr\b[^>]*\bname=["']KPI Surface 1 top hairline["']/.test(slideXml)
+    return { textShapes, tables, charts, images, notes, hidden, framelessKpi }
   })
 
   const slides = rawContents.map((raw, idx) => classifyAndBuildSlide(raw, idx, rawContents.length))
-  let coreTitle = ''
-  try { coreTitle = String(lib.getCoreProperties?.(pres)?.title || '').trim() } catch { /* ignore */ }
   const firstTitle = String(slides[0]?.title || '').trim()
   const title = (firstTitle && firstTitle !== 'Slide 1' ? firstTitle : coreTitle) || 'Imported Presentation'
 

@@ -27,7 +27,9 @@ test('workbench surfaces take their colours from host theme tokens', () => {
 
 test('recovery and first-run states reuse the shared workbench components', () => {
   assert.ok(SOURCE.includes("h(W.Status,{tone:'error',className:'ppt-recovery'}"), '错误恢复应复用 W.Status(tone:error)，不要手写 notice')
-  assert.ok(SOURCE.includes("h(W.Empty,{icon:'slides',title:t(\"还没有可以编辑的项目\")"), '首次使用的空状态应复用 W.Empty')
+  const launch = readFileSync(new URL('../templates/panels/launch.js', import.meta.url), 'utf8')
+  assert.ok(SOURCE.includes('h(PptStart,') && launch.includes("h(W.Empty, { icon: 'slides'"), '首次使用的空状态应复用 W.Empty')
+  assert.ok(SOURCE.includes('listError ? null : h(PptStart,'), '加载失败不能显示首次使用提示')
   assert.doesNotMatch(SOURCE, /className: 'notice error' \}, error, ' ', h\('button'/, '错误恢复不应再拼 notice + 裸 <button>')
   assert.match(SOURCE, /h\(W\.Button,\{key:'retry'/, '错误恢复要保留可点的重试按钮')
 })

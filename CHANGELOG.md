@@ -1,5 +1,14 @@
 # 更新记录
 
+## 1.3.0 (2026-12-13)
+
+- 新建窗口把写大纲、导入资料和翻新 PPTX 分开，提供 24 套主题缩略图，在窄屏上保留提交按钮，单页编辑时纵向排列目录、预览与编辑区。项目列表加载失败可以重试，不再误显示为空项目。
+- 重绘默认封面，优化短列表和连续指标页。空白稿用写作提示引导起稿。空结尾从正文提取要点。自定义封面、图片和公司母版仍优先。
+- 修复交付周期从 14 天缩短至 5 天却突出显示 14 天的问题。回导可识别指标组和要点回顾，并去掉重复的学术页脚和页码，保留手改内容。
+- Start from an outline, a document or an existing PPTX. Preview 24 themes, retry failed project lists and edit slides in a single column on small screens.
+- New editable cover artwork, more legible lists and varied metric pages. Title-only drafts include writing prompts. Automatic closing slides draw on the actual deck.
+- Highlight the final value of an explicit change. Recover metric groups and recap slides when reimporting DSH exports without turning page counters and duplicate academic footers into body text.
+
 ## 1.2.3 (2026-12-12)
 
 - 关闭本插件的自动检查时，同时取消排队与进行中的后台检查，忽略迟到结果。手动检查和其他插件不受影响；重启时保留完整的插件更新缓存并跳过损坏记录。

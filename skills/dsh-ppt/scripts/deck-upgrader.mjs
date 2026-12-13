@@ -18,7 +18,7 @@ const QUADRANT_TITLE_RE = /魔力象限|象限|竞争格局|波士顿|定位矩�
 const MOCKUP_TITLE_RE = /界面|原型|工作台演示|产品演示|端体验|交互体验|移动端|app\s*体验|ui\s*展示|mockup|prototype|web\s*studio|dashboard|product\s*demo|mobile\s*app|companion/i
 const CODE_LINE_RE = /^\s*(?:export\s+|import\s+|const\s+|let\s+|var\s+|function\s+|async\s+function|class\s+|def\s+|fn\s+|pub\s+fn|package\s+|SELECT\s+|CREATE\s+|curl\s+|npm\s+|pnpm\s+|docker\s+|kubectl\s+|return\s+|\{|\})/
 const DATA_BINDING_RE = /\{\{[^{}]+\}\}/
-const KPI_VAL_RE = /(?:^|[^A-Za-z0-9_.])([$¥€£]\s*\d+(?:[.,]\d+)?\s*(?:k|K|M|B|T|万|亿|亿元|亿美元|万元)?|\d+(?:[.,]\d+)?\s*(?:%|％|pp|ms|s|x|X|倍|亿元|亿美元|万元|万|亿|元|k|K|M|B|T|天|小时|分钟|周|个月|月|家|项|个|\+))(?![A-Za-z0-9])/
+const KPI_VAL_RE = /(?:^|[^A-Za-z0-9_.])([$¥€£]\s*\d+(?:[.,]\d+)?\s*(?:k|K|M|B|T|万|亿|亿元|亿美元|万元)?|\d+(?:[.,]\d+)?\s*(?:%|％|pp|ms|s|x|X|倍|亿元|亿美元|万元|万|亿|元|k|K|M|B|T|days?|hours?|minutes?|weeks?|months?|天|小时|分钟|周|个月|月|家|项|个|\+))(?![A-Za-z0-9])/
 const GENERIC_KICKER_RE = /^(?:要点|Key\s*point)(?:\s*\d+)?$/i
 
 const measureWidth = (text) => [...stripInlineMarkdown(String(text ?? ''))].reduce((n, c) => n + (/[^\x00-\xff]/.test(c) ? 1 : 0.55), 0)
@@ -168,10 +168,37 @@ function parseQuadrantBullet(raw, idx) {
   return null
 }
 
+// A generated recap must cite content already on the slides, not guess at
+// owners, deadlines or the number of decisions made in a presentation.
+function recap(slides, closing, langEn) {
+  const seen = new Set(), cards = []
+  for (const s of [...slides].reverse()) {
+    if (!s || s === closing || ['cover', 'section', 'closing', 'agenda'].includes(s.layout)) continue
+    const title = String(s.title || '').trim().replace(/(?:（续）|\s*\(Cont\.\))$/i, '')
+    if (!title || seen.has(title)) continue
+    seen.add(title)
+    const metric = s.layout === 'kpi' && s.items?.[0]
+    const detail = s.takeaway || (metric?.value && [metric.title, metric.value, metric.unit].filter(Boolean).join(' ')) || s.bullets?.[0] || ''
+    const text = stripInlineMarkdown(String(detail)).trim()
+    cards.unshift({ title: truncateCleanly(title, langEn ? 42 : 22), ...(text && text !== title ? { text: truncateCleanly(text, langEn ? 64 : 34) } : {}) })
+    if (cards.length === 3) break
+  }
+  if (!cards.length) return false
+  closing.title = langEn ? 'Key takeaways' : '要点回顾'
+  closing.variant ||= 'recap'
+  closing.subtitle = langEn ? 'Thank you' : '感谢聆听'
+  closing.items = cards.map((card, i) => ({ ...card, tag: `0${i + 1}` }))
+  return true
+}
+
 function parseKpiBullet(raw, idx) {
   const plain = stripInlineMarkdown(String(raw ?? '')).trim()
   const deltaMatch = /([+-]\d+(?:\.\d+)?(?:%|％|pp|x|倍)?(?:\s*(?:YoY|QoQ|MoM|同比|环比))?)/i.exec(plain)
-  const valExec = KPI_VAL_RE.exec(plain)
+  // Only promote the destination in an explicit transition. A comparison,
+  // a parenthetical YoY delta or a numeric range is not a new measured value.
+  const transition = /(?:由|从|\bfrom\s+)\s*[$¥€£]?\s*\d[^，。；,;\n]{0,26}?(?:(?:缩短|压缩|减少|降|降低|下降|增|增加|增长|升|上升|提升|提高)[至到]|\s+to\s+)(?=\s*[$¥€£\d])/i.exec(plain)
+  const target = transition && KPI_VAL_RE.exec(plain.slice(transition.index + transition[0].length).trimStart())
+  const valExec = target?.index === 0 ? target : KPI_VAL_RE.exec(plain)
   if (!valExec || !valExec[1] || !/\d/.test(valExec[1])) return null
   const value = valExec[1].trim(), delta = deltaMatch && deltaMatch[0].trim() !== value ? deltaMatch[0].trim() : ''
   const { title, text } = splitLead(raw)
@@ -587,13 +614,8 @@ export function selfRepairDeck(manifest, options = {}) {
         if (tk) { slide.takeaway = tk; repairs.push({ pass, slide: i + 1, code: 'missing-chart-callout', action: 'synthesize-chart-takeaway', detail: tk.slice(0, 48) }); changed = true }
       }
       if (codes.has('bare-closing') && lay === 'closing' && !bound) {
-        const takeaways = working.slides.filter((s) => s && s !== slide && !['cover', 'section', 'closing', 'agenda'].includes(s.layout)).slice(-3).map((s) => String(s.takeaway || s.title || '').trim()).filter(Boolean)
-        if (takeaways.length) {
-          slide.title = langEn ? 'Thank You · Key Decisions & Next Steps' : '感谢聆听 · 核心结论与下一步行动'
-          slide.variant = slide.variant || 'cta-cards'
-          slide.subtitle = langEn ? 'Confirm owners and milestone dates to lock execution' : '请重点确认以下核心推进方向与交付节点'
-          slide.items = takeaways.map((tkText, ti) => ({ tag: `0${ti + 1}`, title: truncateCleanly(tkText, langEn ? 22 : 18), text: tkText.length > 18 ? truncateCleanly(tkText, 48) : (langEn ? 'Confirm owner & target date' : '确认责任人与落实节点'), status: ti === 0 ? 'accent' : 'positive' }))
-          repairs.push({ pass, slide: i + 1, code: 'bare-closing', action: 'rescue-closing-cta', detail: 'closing[cta-cards]' }); changed = true
+        if (recap(working.slides, slide, langEn)) {
+          repairs.push({ pass, slide: i + 1, code: 'bare-closing', action: 'rescue-closing-cta', detail: `closing[${slide.variant}]` }); changed = true
         }
       }
       if (codes.has('card-count-overflow') && Array.isArray(slide.items) && !bound) {
@@ -759,8 +781,11 @@ export function upgradeWeakDeck(rawSlides, options = {}) {
     if (bullets.length >= 2 && bullets.length <= 4) {
       const kpis = bullets.map((b, idx) => parseKpiBullet(b, idx)).filter(Boolean)
       if (kpis.length === bullets.length && bullets.reduce((acc, b) => acc + stripInlineMarkdown(b).length, 0) / bullets.length <= 56) {
-        slide.layout = 'kpi'; slide.variant = 'spotlight'; slide.items = kpis; delete slide.bullets
-        upgrades.push({ slide: i + 1, action: 'promote-layout', from: 'bullets', to: 'kpi[spotlight]', reason: `${kpis.length} quantified KPI bullets` }); continue
+        slide.layout = 'kpi'
+        const prev = working[i - 1]
+        slide.variant = prev?.layout === 'kpi' && prev.variant === 'spotlight' ? 'frameless' : 'spotlight'
+        slide.items = kpis; delete slide.bullets
+        upgrades.push({ slide: i + 1, action: 'promote-layout', from: 'bullets', to: `kpi[${slide.variant}]`, reason: `${kpis.length} quantified KPI bullets` }); continue
       }
     }
   }
@@ -860,21 +885,9 @@ export function upgradeWeakDeck(rawSlides, options = {}) {
       const coverTitle = String(finalSlides.find((s) => s?.layout === 'cover')?.title ?? '').trim(), subText = String(slide.subtitle ?? '').trim()
       const hasDetail = (Boolean(subText) && subText !== coverTitle && !GENERIC_CLOSING_SUBTITLE_RE.test(subText)) || (slide.bullets?.length > 0) || (slide.items?.length > 0)
       if (!hasDetail) {
-        const seenRoots = new Set(), cards = []
-        for (const s of [...finalSlides].reverse()) {
-          if (!s || s === slide || ['cover', 'section', 'closing', 'agenda'].includes(s.layout)) continue
-          const titleRaw = String(s.title || '').trim(), root = titleRaw.replace(/(?:（续）|\s*\(Cont\.\))$/i, '')
-          if (!titleRaw || seenRoots.has(root)) continue
-          seenRoots.add(root); cards.unshift({ title: titleRaw, text: String(s.takeaway || '').trim() })
-          if (cards.length >= 3) break
-        }
-        if (cards.length) {
-          const origTitle = slide.title
-          slide.title = langEn ? 'Thank You · Key Decisions & Next Steps' : '感谢聆听 · 核心结论与下一步行动'
-          slide.variant = slide.variant || 'cta-cards'
-          slide.subtitle = langEn ? 'Confirm owners and milestone dates to lock execution' : '请重点确认以下三项核心推进方向与交付节点'
-          slide.items = cards.map((card, ti) => ({ tag: `0${ti + 1}`, title: truncateCleanly(card.title, langEn ? 24 : 20), text: card.text ? truncateCleanly(card.text, 52) : (langEn ? 'Confirm owner & target date' : '确认责任人与落实节点'), status: ti === 0 ? 'accent' : 'positive' }))
-          upgrades.push({ slide: i + 1, action: 'rescue-closing-cta', from: origTitle, to: 'closing[cta-cards]', reason: 'SLOP-09 bare thank-you slide' })
+        const origTitle = slide.title
+        if (recap(finalSlides, slide, langEn)) {
+          upgrades.push({ slide: i + 1, action: 'rescue-closing-cta', from: origTitle, to: `closing[${slide.variant}]`, reason: 'SLOP-09 bare thank-you slide' })
         }
       }
     }

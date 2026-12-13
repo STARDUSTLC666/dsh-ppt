@@ -56,7 +56,7 @@ const PPT_LAYOUT_CATALOG = Object.freeze([
   { id: 'image', zh: '整页大图 / 画廊', en: 'Full image', group: 'media', variants: [['framed', '画框留白', 'Framed'], ['full-bleed', '满版铺满', 'Full bleed'], ['gallery', '多图画廊', 'Gallery']] },
   { id: 'image-left', zh: '左图右文', en: 'Image left', group: 'media', variants: [['framed', '圆角画框', 'Framed'], ['split-bleed', '半屏满版', 'Split bleed']] },
   { id: 'image-right', zh: '左文右图', en: 'Image right', group: 'media', variants: [['framed', '圆角画框', 'Framed'], ['split-bleed', '半屏满版', 'Split bleed']] },
-  { id: 'closing', zh: '结束与行动号召', en: 'Closing & CTA', group: 'framing', variants: [['standard', '标准致谢', 'Standard'], ['cta-cards', '行动卡片', 'CTA cards'], ['inverted', '深色封底', 'Inverted']] },
+  { id: 'closing', zh: '结束与行动号召', en: 'Closing & CTA', group: 'framing', variants: [['standard', '标准致谢', 'Standard'], ['cta-cards', '行动卡片', 'CTA cards'], ['recap', '要点回顾', 'Recap'], ['inverted', '深色封底', 'Inverted']] },
 ]);
 
 const PPT_ITEM_LAYOUTS = new Set(['cards', 'kpi', 'comparison', 'matrix', 'process', 'chart-split', 'gantt', 'architecture', 'tam', 'org', 'sankey', 'swot', 'value-chain', 'mockup', 'quadrant', 'dumbbell', 'map', 'isometric', 'issue-tree', 'treemap', 'gauge', 'pricing']);
@@ -529,6 +529,7 @@ function StyleStudioPanel({ project, busy, blocked, onApplyTheme, onApplyBrand, 
   function renderThemeCard(theme) {
     const active = project.theme === theme.id;
     return h('button', { type: 'button', key: theme.id, className: 'ppt-theme-card', 'data-dsh-card': '', 'aria-pressed': active ? 'true' : 'false', disabled, onClick: () => { if (!active) onApplyTheme(theme.id); } },
+      h(PptSwatch, { id: theme.id }),
       h('div', { className: 'ppt-theme-card-top' }, renderSwatches(theme.palette), active ? h('span', { className: 'w-tag' }, L('当前使用', 'Active')) : null),
       h('strong', { className: 'ppt-theme-name' }, theme.name || theme.id),
       theme.mood ? h('span', { className: 'ppt-theme-meta' }, theme.mood) : null,
