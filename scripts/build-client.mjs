@@ -33,5 +33,19 @@ client = client.replace(marker, () => marker + '\nconst PPT_PRINTS = ' + JSON.st
 const source = '// Generated from templates/client.js, templates/panels/ and templates/workbench-ui.js. Edit the sources.\n(function () {\n' + kit + '\n' + client + '\n})();\n'
 const icon = 'data:image/webp;base64,' + readFileSync(join(root, 'assets/plugin-icon.webp')).toString('base64')
 const bundle = wrapClient(source, name, version, icon)
+// Both the preview bridge and the optional update client use randomUUID.
+// Scope the fallback to this bundle. A host may provide only getRandomValues.
+function clientCrypto(webCrypto) {
+  if (typeof webCrypto?.randomUUID === 'function' || typeof webCrypto?.getRandomValues !== 'function') return webCrypto
+  return {
+    randomUUID() {
+      const bytes = webCrypto.getRandomValues(new Uint8Array(16))
+      bytes[6] = (bytes[6] & 0x0f) | 0x40
+      bytes[8] = (bytes[8] & 0x3f) | 0x80
+      const hex = Array.from(bytes, byte => byte.toString(16).padStart(2, '0')).join('')
+      return [hex.slice(0, 8), hex.slice(8, 12), hex.slice(12, 16), hex.slice(16, 20), hex.slice(20)].join('-')
+    },
+  }
+}
 mkdirSync(join(root, 'lib'), { recursive: true })
-writeFileSync(join(root, 'lib/client.js'), bundle)
+writeFileSync(join(root, 'lib/client.js'), '(function (crypto) {\n' + bundle + '})((' + normalize(clientCrypto.toString()) + ')(globalThis.crypto));\n')

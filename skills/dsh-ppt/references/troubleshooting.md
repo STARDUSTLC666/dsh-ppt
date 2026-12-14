@@ -16,7 +16,7 @@
 | 单张图表页显得空旷单薄 | 改用 `layout: "chart-split"`（62% 图表 + 38% 右侧洞察卡片 `items`），并在底部补充一句话 `takeaway` 与左下角 `source` |
 | 内容超过 `maxSlides`（默认 60，硬上限 120） | 提炼合并次要论点，或按章节拆分为多套文稿；单页正文绝不低于 `13.5pt`，超长列表/表格应合理分页 |
 | 图片、图表或 `.pptx` 吸收报缺少依赖 | 在独立技能目录执行 `npm install --ignore-scripts` 安装已声明的 `@office-kit/pptx@0.21.0` |
-| `ppt_render` 返回 `unavailable` | 按需安装可选渲染引擎 `@deepseek-ai/libreoffice-kit@0.2.3`（DSH 0.2.2+ 已内置；0.1.5 亦兼容）；Windows 环境确认已安装对应架构 VC++ v14 运行库 |
+| `ppt_render` 返回 `unavailable` | 检查当前环境的 `@deepseek-ai/libreoffice-kit`。支持 0.2.5、0.2.4、0.2.3 和 0.1.5，已有其中一个版本即可。Windows 还需对应架构的 VC++ v14 运行库 |
 | 渲染报告 `missingFonts` 非空 | 将自定义品牌字体替换为跨平台安全字体（Windows `Microsoft YaHei`、macOS `PingFang SC`/`Songti SC`、Linux `Noto Sans CJK SC`），重新生成并复查至 `missingFonts: []`；未解决前必须如实说明，不得声称视觉已验收 |
 | 收据校验为 `not-verified` | 源 PPTX 在渲染后又被编辑或输出图片缺失；对最新 PPTX 重新运行 `ppt_render` 获取新 `renderReceipt`，切勿沿用旧收据 |
 | `expectedRevision` 修订号冲突（409） | 重新调用 `ppt_check` 读取最新 `revision` 与页面结构，再基于最新修订号提交 `ppt_edit` |

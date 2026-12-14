@@ -134,10 +134,10 @@ Edit & structure examples:
 
 ## Optional PNG/PDF renderer
 
-Install in the plugin's project or standalone skill directory:
+The optional renderer supports `@deepseek-ai/libreoffice-kit` 0.2.5, 0.2.4, 0.2.3 and 0.1.5. If the host already supplies a compatible version, keep it. Otherwise, run this command in the plugin project or standalone skill directory.
 
 ```bash
-npm install --ignore-scripts @deepseek-ai/libreoffice-kit@0.2.3
+npm install --ignore-scripts @deepseek-ai/libreoffice-kit@0.2.5
 ```
 
 The exact optional peer is not a mandatory engine download for ordinary consumers. Windows also needs the Microsoft Visual C++ v14 runtime matching Node's architecture. Missing dependency/engine returns `unavailable` with guidance.

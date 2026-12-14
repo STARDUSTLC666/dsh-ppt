@@ -1,5 +1,13 @@
 # 更新记录
 
+## 1.3.1 (2026-12-14)
+
+- `ppt_render` 新增对 LibreOffice Kit 0.2.5、0.2.4 的支持，继续兼容 0.2.3 和 0.1.5，旧版渲染收据仍可校验。[#15](https://github.com/STARDUSTLC666/dsh-ppt/issues/15)
+- 修复浏览器缺少 `crypto.randomUUID` 时工作台打开后空白的问题。[#13](https://github.com/STARDUSTLC666/dsh-ppt/issues/13)
+- 重新渲染后，HTML 和 PPTX 并排预览会同步翻页，缩窄窗口时也能看到完整页面。
+- Support LibreOffice Kit 0.2.5 and 0.2.4 in `ppt_render` while keeping 0.2.3, 0.1.5 and existing render receipts compatible.
+- Open the workbench in browsers that only provide `crypto.getRandomValues`. Keep HTML and PPTX previews on the same slide after rendering and fit the entire slide in narrow panes.
+
 ## 1.3.0 (2026-12-13)
 
 - 新建窗口把写大纲、导入资料和翻新 PPTX 分开，提供 24 套主题缩略图，在窄屏上保留提交按钮，单页编辑时纵向排列目录、预览与编辑区。项目列表加载失败可以重试，不再误显示为空项目。

@@ -101,8 +101,14 @@ function createMiniEnv({ withHostPrimitives = false, throwStorage = false } = {}
       if (!(idx in store.states)) store.states[idx] = { current: initial }
       return store.states[idx]
     },
-    useMemo(fn) {
-      return fn()
+    useMemo(fn, deps) {
+      const store = activeStore
+      const idx = store.cursor++
+      const previous = store.states[idx]
+      if (!deps || previous?.deps?.length !== deps.length || deps.some((v, i) => !Object.is(v, previous.deps[i]))) {
+        store.states[idx] = { deps, value: fn() }
+      }
+      return store.states[idx].value
     },
     useCallback(fn) {
       return fn
@@ -435,6 +441,22 @@ test('v3 13 themes, 8 font pairings, deepened materiality, 48px header, sliding 
 })
 
 test('UI v3 primitives in dsh-ppt: 48px header, sliding tabs, resizable rail & inspector, shimmer skeleton & row hover actions', async () => {
+  let counter = 0
+  await exerciseEditor({ randomUUID: () => 'native-' + ++counter }, /^native-\d+$/)
+})
+
+test('the workbench opens and keeps preview navigation in sync without crypto.randomUUID', async () => {
+  let counter = 0
+  const legacy = Object.freeze({ getRandomValues(bytes) { assert.equal(this, legacy); return bytes.fill(++counter) } })
+  await exerciseEditor(legacy, /^[\da-f]{8}-[\da-f]{4}-4[\da-f]{3}-[89ab][\da-f]{3}-[\da-f]{12}$/)
+  assert.ok(counter > 0)
+})
+
+test('the editor remains usable without secure randomness and omits the interactive frame', async () => {
+  await exerciseEditor({}, null)
+})
+
+async function exerciseEditor(crypto, expectedNonce) {
   const env = createMiniEnv({ withHostPrimitives: false })
   const sampleDeck = {
     id: 'deck-1',
@@ -460,7 +482,7 @@ test('UI v3 primitives in dsh-ppt: 48px header, sliding tabs, resizable rail & i
     document: env.document,
     CustomEvent: env.window.CustomEvent,
     Event: env.window.CustomEvent,
-    crypto: { randomUUID: () => '00000000-0000-4000-8000-000000000002' },
+    crypto,
     fetch: async (_url, init) => {
       const body = init?.body ? JSON.parse(init.body) : {}
       if (body.operation === 'open') {
@@ -542,7 +564,24 @@ test('UI v3 primitives in dsh-ppt: 48px header, sliding tabs, resizable rail & i
   assert.equal(env.findAll(editorTree, n => n.props?.role === 'separator').length, 2, '单页精修 renders 2 DshSplitResizer separators for rail & inspector')
   assert.ok(env.findAll(editorTree, n => n.props?.className?.includes('dsh-pixel-cursor')).length >= 2, 'slide rail renders 8-bit cursor markers')
   assert.ok(env.findAll(editorTree, n => n.props?.className?.includes('ppt-slide-actions')).length >= 2, 'slide rail renders hover quick-action bars')
-})
+  // The server can return the same HTML after a new render, revision or undo.
+  // The message sent on load must use the nonce embedded in this exact iframe.
+  const preview = env.findAll(editorTree, n => n.type === 'iframe' && n.props.srcDoc)[0]
+  if (!expectedNonce) {
+    assert.equal(preview, undefined)
+    assert.ok(env.findAll(editorTree, n => n.type === 'p' && n.children.join('').includes('缺少安全随机数支持')).length)
+    return
+  }
+  assert.ok(preview)
+  const sent = []
+  preview.props.ref.current = { contentWindow: { postMessage: message => sent.push(message) } }
+  preview.props.onLoad()
+  const jump = sent.at(-1)
+  assert.equal(jump.type, 'dsh-ppt-jump')
+  assert.equal(jump.page, 1)
+  assert.match(jump.nonce, expectedNonce)
+  assert.ok(preview.props.srcDoc.includes('const nonce=' + JSON.stringify(jump.nonce) + ';'), 'jump targets the loaded preview')
+}
 
 test('HostMenuWithStyle and HostModalWithStyle sync portaled host Menu and Modal overlays, and apply() cleans up via ctx.effect', async () => {
   const hostEnv = createMiniEnv({ withHostPrimitives: true })

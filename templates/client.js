@@ -180,6 +180,20 @@ window.__ModuleLoader__.load({ id: 'dsh-ppt', factory: require => {
   function editorHtml(html, nonce) {
     const bridge = `<style>#hud,#delivery-bar,#review-panel,#progress,#notes-panel,#help-panel,#toast,#blank{display:none!important}.slide-frame{pointer-events:none!important}.slide-frame .slide{pointer-events:auto!important}[data-dsh-editing="1"]{outline:2px solid #2563eb!important;outline-offset:3px;border-radius:4px;cursor:text!important}</style><script>(function(){const nonce=${JSON.stringify(nonce)};
       function tell(field){parent.postMessage({type:'dsh-ppt-select',nonce:nonce,field:field},'*')}
+      // A split pane can load while hidden, before its first nonzero layout.
+      // Measure the untransformed frame so existing projects fit at any width.
+      const stage=document.getElementById('stage');
+      if(stage && typeof ResizeObserver==='function'){
+        const observer=new ResizeObserver(function(){
+          if(!stage.clientWidth || !stage.clientHeight || !document.body.classList.contains('is-scaled-stage'))return;
+          const slide=stage.querySelector('.slide-frame.is-current');
+          if(!slide?.offsetWidth || !slide.offsetHeight)return;
+          const scale=Math.min(stage.clientWidth/slide.offsetWidth,stage.clientHeight/slide.offsetHeight);
+          document.documentElement.style.setProperty('--stage-scale',String(scale));
+        });
+        observer.observe(stage);
+        window.addEventListener('pagehide',function(){observer.disconnect()});
+      }
       const editableSelector='h1,h2,.subtitle,.kicker:not(.matrix-tag),.slide-takeaway,.slide-source,.statement-title,.quote-text,.quote-attr';
       let selectTimer=0;
       let lastInlineNode=null,lastInlineRaw='';
@@ -646,8 +660,10 @@ window.__ModuleLoader__.load({ id: 'dsh-ppt', factory: require => {
     const imagePending = imageLoader.current.pending;
     // Update protection: dsh-ppt
     __stardustUpdatesGuard(React, "dsh-ppt", { dirty: dirty || dataDirty, busy: busy || imagePending });
-    const nonce = useRef(crypto.randomUUID()), dataCommand = useRef(0);
-    const previewDocument = useMemo(() => project?.html ? editorHtml(project.html, nonce.current) : '', [project?.html]);
+    const nonce = useRef(null), dataCommand = useRef(0);
+    // Re-rendering a PPTX can rotate the bridge nonce without changing the HTML.
+    const previewNonce = nonce.current;
+    const previewDocument = useMemo(() => project?.html && previewNonce ? editorHtml(project.html, previewNonce) : '', [project?.html, previewNonce]);
     const index = project ? Math.max(0, project.slides.findIndex(s => s.id === selected)) : 0;
     const slide = project?.slides[index];
     const canDeleteSlide = project?.slides.length > 1 && !busy && !dirty && !imagePending && !dataDirty;
@@ -668,7 +684,9 @@ window.__ModuleLoader__.load({ id: 'dsh-ppt', factory: require => {
     }
     function adopt(next, preferred) {
       setDeleteSlideId(null);
-      imageLoader.current.cancel(); nonce.current = crypto.randomUUID(); previewEditing.current = false;
+      imageLoader.current.cancel();
+      nonce.current = next.html && typeof crypto?.randomUUID === 'function' ? crypto.randomUUID() : null;
+      previewEditing.current = false;
       setDataDirty(false); setIncomingData(null); setProject(next); setTargetMinsInput(next?.targetMinutes ? String(next.targetMinutes) : '');
       const row = next.slides.find(s => s.id === preferred) || next.slides[0];
       setSelected(row.id); setDraft(draftFor(row)); setImage(null); setDirty(false); setRaster(''); setOverlaps([]); setVisualDiff(null);
@@ -729,7 +747,7 @@ window.__ModuleLoader__.load({ id: 'dsh-ppt', factory: require => {
     }, [!!project, !!removeTarget, createOpen, !!batchDialog]);
     useEffect(() => {
       function receive(event) {
-        if (event.source !== frame.current?.contentWindow || event.data?.nonce !== nonce.current || (mode !== 'html' && mode !== 'split')) return;
+        if (!nonce.current || event.source !== frame.current?.contentWindow || event.data?.nonce !== nonce.current || (mode !== 'html' && mode !== 'split')) return;
         const { type } = event.data;
         if (type === 'dsh-ppt-inline-state') { previewEditing.current = event.data.editing === true; return; }
         if (type === 'dsh-ppt-data') { if (typeof event.data.command !== 'number' || event.data.command === dataCommand.current) setIncomingData({ parameters: event.data.parameters, valid: event.data.valid }); return; }
@@ -992,7 +1010,11 @@ window.__ModuleLoader__.load({ id: 'dsh-ppt', factory: require => {
     const dlDis = busy || dirty || imagePending || dataDirty;
     const openCreateModal = m => { setError(''); setCreateMode(m); setCreateOpen(true); };
     const exitFsBtn = h(W.Button, { icon: 'close', className: 'ppt-fullscreen-exit', 'data-window-drag-exclude': '', onClick: () => { if(document.fullscreenElement)void document.exitFullscreen().catch(()=>{}); } }, pptText('退出全屏', 'Exit fullscreen'));
-    const htmlIframe = project?.html ? h('iframe', { ref: frame, title: t("演示文稿 HTML 预览"), sandbox: 'allow-scripts', srcDoc: previewDocument, onLoad: jump }) : h('p', null, t("此项目尚无 HTML，请保存一次生成预览。"));
+    const htmlIframe = previewDocument
+      ? h('iframe', { ref: frame, title: t("演示文稿 HTML 预览"), sandbox: 'allow-scripts', srcDoc: previewDocument, onLoad: jump })
+      : h('p', null, project?.html
+        ? pptText('当前浏览器缺少安全随机数支持，无法打开交互预览。请使用新版浏览器。', 'Interactive preview requires a browser with secure random values.')
+        : t("此项目尚无 HTML，请保存一次生成预览。"));
     const renderRaster = w => raster ? h('img', { className: 'render-page', src: raster, alt: t("最终 PPTX 第 ") + (index + 1) + t(" 页渲染结果") }) : h(W.Skeleton, { variant: 'card', label: t("正在载入当前页渲染…"), style: { width: w, margin: 'auto' } });
     const setImgMeta = (imgKey, draftKey, val) => { if (image) setImage({ ...image, [imgKey]: val }); else { setDraft({ ...draft, [draftKey]: val }); setDirty(true); } };
     const focalOpts = [['center', '居中对齐 (Center)', 'Center'], ['top', '顶部优先 · 保护人像头部/顶栏 (Top)', 'Top (preserve faces / header)'], ['bottom', '底部优先 (Bottom)', 'Bottom'], ['left', '左侧优先 (Left)', 'Left'], ['right', '右侧优先 (Right)', 'Right']];

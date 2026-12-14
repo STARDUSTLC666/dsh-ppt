@@ -6,7 +6,7 @@ import { dirname, join } from 'node:path'
 import { tmpdir } from 'node:os'
 import { pathToFileURL } from 'node:url'
 import { buildDeck } from '../skills/dsh-ppt/scripts/deck-core.mjs'
-import { renderDeck, readRenderReceipt, RENDERER_VERSION } from '../skills/dsh-ppt/scripts/deck-render.mjs'
+import { renderDeck, readRenderReceipt, RENDERER_PACKAGE, RENDERER_VERSION, RENDERER_VERSIONS } from '../skills/dsh-ppt/scripts/deck-render.mjs'
 
 const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aE1cAAAAASUVORK5CYII=', 'base64')
 const hash = bytes => createHash('sha256').update(bytes).digest('hex')
@@ -53,8 +53,18 @@ test('native engine absence is unavailable and never publishes an empty render',
   assert.equal(existsSync(f.outputDir), false)
 })
 
-test('renderer versions 0.1.5 and 0.2.3 both render and record the actual version', async t => {
-  for (const version of ['0.1.5', '0.2.3']) {
+const compatible = ['0.1.5', '0.2.3', '0.2.4', '0.2.5']
+test('both optional peers and the runtime agree on the exact supported versions', () => {
+  assert.deepEqual([...RENDERER_VERSIONS].sort(), compatible)
+  for (const file of ['../package.json', '../skills/dsh-ppt/package.json']) {
+    const manifest = JSON.parse(readFileSync(new URL(file, import.meta.url)))
+    assert.deepEqual(manifest.peerDependencies[RENDERER_PACKAGE].split(' || ').sort(), compatible)
+    assert.equal(manifest.peerDependenciesMeta[RENDERER_PACKAGE].optional, true)
+  }
+})
+
+test('current and legacy renderers record their actual versions and receipts remain readable', async t => {
+  for (const version of compatible) {
     const f = fixture(t), base = await loader().load()
     const result = await renderDeck(f, async () => ({ ...base, ENGINE_VERSION: version }))
     assert.equal(result.status, 'rendered', version)
@@ -64,7 +74,11 @@ test('renderer versions 0.1.5 and 0.2.3 both render and record the actual versio
   }
 })
 
-test('the Electron Kit resolves native manifests on disk and keeps WASM in the archive', async t => {
+for (const version of compatible) {
+  test(`Electron engine resolution respects the ${version} wrapper API`, t => checkArchive(t, version))
+}
+
+async function checkArchive(t, version) {
   const f = fixture(t)
   const archive = join(f.dir, 'app.asar')
   const put = (file, content) => {
@@ -78,18 +92,18 @@ test('the Electron Kit resolves native manifests on disk and keeps WASM in the a
   put(native, '{}')
   put(wasm, '{}')
   put(packageFile(archive + '.unpacked', '-win32-x64'), '{}')
-  put(kit, JSON.stringify({ name: '@deepseek-ai/libreoffice-kit', version: '0.2.3', main: './index.mjs' }))
+  put(kit, JSON.stringify({ name: RENDERER_PACKAGE, version, main: './index.mjs' }))
   put(join(dirname(kit), 'index.mjs'), `
     import assert from 'node:assert/strict'
     import { createRequire } from 'node:module'
-    export const ENGINE_VERSION = '0.2.3'
+    export const ENGINE_VERSION = ${JSON.stringify(version)}
     export function createConverter({ resolveEnginePackage }) {
       const fromHere = createRequire(import.meta.url)
       const native = '@deepseek-ai/libreoffice-kit-win32-x64'
       const wasm = '@deepseek-ai/libreoffice-kit-wasm'
-      if (!process.versions.electron) {
+      if (!process.versions.electron || ENGINE_VERSION === '0.1.5') {
         assert.equal(resolveEnginePackage, undefined)
-        throw Object.assign(new Error('test: ordinary Node'), { code: 'unavailable' })
+        throw Object.assign(new Error('test: no resolver'), { code: 'unavailable' })
       }
       assert.equal(resolveEnginePackage(native), ${JSON.stringify(packageFile(archive + '.unpacked', '-win32-x64'))})
       assert.equal(resolveEnginePackage(wasm), fromHere.resolve(wasm + '/package.json'))
@@ -99,14 +113,42 @@ test('the Electron Kit resolves native manifests on disk and keeps WASM in the a
   const renderer = join(archive, 'deck-render.mjs')
   put(renderer, readFileSync(new URL('../skills/dsh-ppt/scripts/deck-render.mjs', import.meta.url)))
   const { renderDeck: renderFromArchive } = await import(pathToFileURL(renderer).href)
-  assert.match((await renderFromArchive(f)).message, /ordinary Node/)
+  assert.match((await renderFromArchive(f)).message, /no resolver/)
   const previous = Object.getOwnPropertyDescriptor(process.versions, 'electron')
   Object.defineProperty(process.versions, 'electron', { value: 'fixture', configurable: true })
   try {
-    assert.match((await renderFromArchive(f)).message, /resolved both engine paths/)
+    assert.match((await renderFromArchive(f)).message, version === '0.1.5' ? /no resolver/ : /resolved both engine paths/)
   } finally {
     if (previous) Object.defineProperty(process.versions, 'electron', previous)
     else delete process.versions.electron
+  }
+}
+
+test('prefer the nearest supported 0.2.x wrapper, with 0.1.5 as a fallback', async t => {
+  for (const [near, far, expected] of [
+    ['0.1.5', '0.2.3', '0.2.3'], ['0.1.5', '0.2.4', '0.2.4'], ['0.1.5', '0.2.5', '0.2.5'],
+    ['0.2.3', '0.2.5', '0.2.3'], ['0.2.5', '0.2.3', '0.2.5'],
+    ['9.9.9', '0.1.5', '0.1.5'], ['9.9.9', '0.2.4', '0.2.4'],
+  ]) {
+    const f = fixture(t)
+    const child = join(f.dir, 'plugin')
+    for (const [root, version] of [[child, near], [f.dir, far]]) {
+      const folder = join(root, 'node_modules', RENDERER_PACKAGE)
+      mkdirSync(folder, { recursive: true })
+      writeFileSync(join(folder, 'package.json'), JSON.stringify({ name: RENDERER_PACKAGE, version, main: './index.mjs' }))
+      writeFileSync(join(folder, 'index.mjs'), version !== expected ? 'throw Error("unexpected wrapper")' : `
+        export const ENGINE_VERSION = ${JSON.stringify(version)}
+        export function createConverter() {
+          throw Object.assign(new Error('selected ' + ENGINE_VERSION), { code: 'unavailable' })
+        }
+      `)
+    }
+    const file = join(child, 'deck-render.mjs')
+    writeFileSync(file, readFileSync(new URL('../skills/dsh-ppt/scripts/deck-render.mjs', import.meta.url)))
+    const renderer = await import(pathToFileURL(file).href)
+    const result = await renderer.renderDeck(f)
+    assert.equal(result.status, 'unavailable')
+    assert.ok(result.message.endsWith('selected ' + expected), result.message)
   }
 })
 

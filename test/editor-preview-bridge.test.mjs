@@ -23,6 +23,45 @@ test('a generated editor preview contains executable deck and inline-edit bridge
   }
 })
 
+test('a hidden preview fits the whole slide on first layout and subsequent split-pane resizes', () => {
+  const bridge = scriptsOf(editorDocument('<html><head></head><body></body></html>')).at(-1)
+  const stage = { clientWidth: 0, clientHeight: 0, querySelector: () => ({ offsetWidth: 1280, offsetHeight: 720 }) }
+  const listeners = {}, parent = {}, pages = []
+  let resize, scale, disconnected = false
+  runInNewContext(bridge, {
+    parent, clearTimeout,
+    window: { addEventListener: (type, fn) => { (listeners[type] ??= []).push(fn) }, __dshPpt: { jump: page => pages.push(page) } },
+    document: {
+      addEventListener() {},
+      getElementById: id => id === 'stage' ? stage : null,
+      body: { classList: { contains: key => key === 'is-scaled-stage' } },
+      documentElement: { style: { setProperty(key, value) { if (key === '--stage-scale') scale = Number(value) } } },
+    },
+    ResizeObserver: class {
+      constructor(fn) { resize = fn }
+      observe(target) { assert.equal(target, stage) }
+      disconnect() { disconnected = true }
+    },
+  })
+  const data = { type: 'dsh-ppt-jump', page: 1, nonce: 'preview-nonce' }
+  for (const receive of listeners.message) {
+    receive({ source: {}, data })
+    receive({ source: parent, data: { ...data, nonce: 'stale' } })
+    receive({ source: parent, data })
+  }
+  assert.deepEqual(pages, [1])
+  resize()
+  assert.equal(scale, undefined)
+  for (const [width, height] of [[405, 227], [200, 120], [824, 463]]) {
+    stage.clientWidth = width
+    stage.clientHeight = height
+    resize()
+    assert.equal(scale, Math.min(width / 1280, height / 720))
+  }
+  for (const hide of listeners.pagehide) hide()
+  assert.equal(disconnected, true)
+})
+
 test('the injected bridge saves multiline inline edits on Enter and discards unchanged or cancelled edits', () => {
   const bridge = scriptsOf(editorDocument('<html><head></head><body></body></html>')).at(-1)
   for (const scenario of ['changed', 'unchanged', 'cancelled']) {
@@ -40,7 +79,7 @@ test('the injected bridge saves multiline inline edits on Enter and discards unc
     runInNewContext(bridge, {
       setTimeout, clearTimeout,
       parent: { postMessage(message) { messages.push(message) } },
-      document: { addEventListener(name, fn) { handlers.set(name, fn) }, createRange: () => ({ selectNodeContents() {} }) },
+      document: { getElementById: () => null, addEventListener(name, fn) { handlers.set(name, fn) }, createRange: () => ({ selectNodeContents() {} }) },
       window: { addEventListener() {}, getSelection: () => ({ removeAllRanges() {}, addRange() {} }) },
     })
     const event = { target: node, preventDefault() {}, stopImmediatePropagation() {} }
@@ -77,7 +116,7 @@ test('a text double-click cancels the pending inspector focus and keeps inline e
     setTimeout(fn) { const id = ++sequence; timers.set(id, fn); return id },
     clearTimeout(id) { timers.delete(id) },
     parent: { postMessage(message) { messages.push(message) } },
-    document: { addEventListener(name, fn) { handlers.set(name, fn) }, createRange: () => ({ selectNodeContents() {} }) },
+    document: { getElementById: () => null, addEventListener(name, fn) { handlers.set(name, fn) }, createRange: () => ({ selectNodeContents() {} }) },
     window: { addEventListener() {}, getSelection: () => ({ removeAllRanges() {}, addRange() {} }) },
   })
   const event = { target: node, detail: 1, preventDefault() {}, stopImmediatePropagation() {} }

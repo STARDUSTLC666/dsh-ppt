@@ -548,7 +548,7 @@ export function buildPptTools(config: ResolvedPptConfig): ToolDefinition[] {
     ),
     tool(
       'ppt_render',
-      'Read the final PPTX and render all pages to PNG, PDF, or both using the optional official @deepseek-ai/libreoffice-kit (0.2.3, bundled by DSH 0.2.2+, or 0.1.5). Returns unavailable plus installation guidance when neither version is present; ordinary deck creation remains usable. Retains original editable PPTX and creates a separate unique output folder and integrity receipt. Reports missing fonts. Inspect actual pages before delivery. 中文：把最终 PPTX 渲染为逐页图片和 PDF，报告缺失字体；需安装可选官方引擎（0.2.3，或 0.1.5），渲染成功仍需检查画面。',
+      'Read the final PPTX and render all pages to PNG, PDF, or both using the optional official @deepseek-ai/libreoffice-kit (0.2.5, 0.2.4, 0.2.3 or 0.1.5). Returns unavailable plus installation guidance when no supported version is present; ordinary deck creation remains usable. Retains original editable PPTX and creates a separate unique output folder and integrity receipt. Reports missing fonts. Inspect actual pages before delivery. 中文：把最终 PPTX 渲染为逐页图片和 PDF，报告缺失字体；需安装可选官方引擎（0.2.3，或 0.1.5），渲染成功仍需检查画面。',
       {
         pptxPath: S('Final .pptx path, absolute or relative to session cwd.', { required: true }),
         outputDir: S('Base output folder. Existing folders are preserved; creates a unique sibling when needed. Default <deck>-render.'),

@@ -7,9 +7,12 @@ import { createRequire } from 'node:module'
 import { pathToFileURL } from 'node:url'
 
 export const RENDERER_PACKAGE = '@deepseek-ai/libreoffice-kit'
-export const RENDERER_VERSION = '0.2.3'
-export const RENDERER_VERSIONS = Object.freeze(['0.2.3', '0.1.5'])
+export const RENDERER_VERSIONS = Object.freeze(['0.2.5', '0.2.4', '0.2.3', '0.1.5'])
+export const RENDERER_VERSION = RENDERER_VERSIONS[0]
 const isSupportedVersion = (v) => RENDERER_VERSIONS.includes(v)
+// Only the supported 0.2.x wrappers implement resolveEnginePackage. A wrapper
+// can ship a different native version (0.2.5 uses 0.2.4 on Windows).
+const supportsEngineResolver = (v) => isSupportedVersion(v) && v.startsWith('0.2.')
 const INPUT_LIMIT = 64 * 1024 * 1024, OUTPUT_LIMIT = 128 * 1024 * 1024, PAGE_LIMIT = 120, RECEIPT_LIMIT = 1024 * 1024
 const PNG_SIGNATURE = Buffer.from([137, 80, 78, 71, 13, 10, 26, 10])
 const ASAR_SEGMENT = /\.asar(?=[\\/])/
@@ -89,7 +92,7 @@ function geometry(bytes, width) {
 
 async function loadKitEntry(entry) {
   const kit = await import(pathToFileURL(entry).href)
-  if (kit.ENGINE_VERSION !== '0.2.3' || !process.versions.electron || !ASAR_SEGMENT.test(entry)) return kit
+  if (!supportsEngineResolver(kit.ENGINE_VERSION) || !process.versions.electron || !ASAR_SEGMENT.test(entry)) return kit
   const fromKit = createRequire(entry)
   return {
     ENGINE_VERSION: kit.ENGINE_VERSION,
@@ -112,7 +115,9 @@ async function loadRenderer() {
     try { manifest = JSON.parse(readFileSync(cand, 'utf8')) } catch (e) { if (e.code === 'ENOENT') continue; throw e }
     if (manifest.name !== RENDERER_PACKAGE || typeof manifest.main !== 'string' || !isSupportedVersion(manifest.version)) continue
     const entry = req.resolve(join(dirname(cand), manifest.main))
-    if (manifest.version === RENDERER_VERSION) return loadKitEntry(entry)
+    // Respect Node's search order among compatible 0.2.x installations.
+    // Keep the existing 0.1.5 fallback even if nearer packages are unsupported.
+    if (supportsEngineResolver(manifest.version)) return loadKitEntry(entry)
     fallback = fallback ?? entry
   }
   return loadKitEntry(fallback ?? req.resolve(RENDERER_PACKAGE))

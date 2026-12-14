@@ -220,6 +220,7 @@ test('[P1-5] editorHtml strips quote-attr prefix, ignores matrix-tag & mekko-tot
     clearTimeout() {},
     parent: fakeParent,
     document: {
+      getElementById: () => null,
       addEventListener(name, fn) { handlers.set(name, fn) },
       createRange: () => ({ selectNodeContents() {} }),
     },
