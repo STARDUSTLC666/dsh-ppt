@@ -598,5 +598,5 @@ export const INFOGRAPHICS_CSS = `
 .visual-brief-label{font-size:11px;font-weight:700;letter-spacing:.08em;text-transform:uppercase;color:var(--accent-text)}
 .visual-brief-prompt{margin:0;font-size:15px;line-height:1.45;color:var(--fg)}
 .visual-brief-safe{font-size:12px;color:var(--muted);line-height:1.35;border-top:1px solid var(--hairline);padding-top:8px}
-@media (max-width:900px){.info-map-board,.iso-stack-board{grid-template-columns:1fr}}
+@media (max-width:900px){body:not(.is-scaled-stage):not(.overview) :is(.info-map-board,.iso-stack-board){grid-template-columns:1fr}}
 `

@@ -528,5 +528,5 @@ export const EXEC_CHARTS_CSS = `
 .pricing-features li.is-inc span{color:var(--positive);font-weight:800}
 .pricing-features li.is-exc{color:var(--muted);text-decoration:line-through;opacity:.72}
 .pricing-features li.is-exc span{color:var(--muted);font-weight:700}
-@media (max-width:900px){.itree-board,.itree-row,.gauge-row{grid-template-columns:1fr}}
+@media (max-width:900px){body:not(.is-scaled-stage):not(.overview) :is(.itree-board,.itree-row,.gauge-row){grid-template-columns:1fr}}
 `

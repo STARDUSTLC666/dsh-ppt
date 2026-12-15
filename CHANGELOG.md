@@ -1,5 +1,11 @@
 # 更新记录
 
+## 待发布 / Unreleased
+
+- 大屏放映按 16:9 画布等比缩放，议程、指标、流程、甘特图和表格会利用标题和页脚之间的空间。修复窄屏预览中分层图和问题树挤成一列的问题。
+- 浏览器打印时每张幻灯片单独一页，保留主题底色和分步显示的内容。
+- Scale the entire 16:9 stage on large screens and distribute slide content between the title and footer. Preserve diagram columns in narrow previews and print one slide per page.
+
 ## 1.3.1 (2026-12-14)
 
 - `ppt_render` 新增对 LibreOffice Kit 0.2.5、0.2.4 的支持，继续兼容 0.2.3 和 0.1.5，旧版渲染收据仍可校验。[#15](https://github.com/STARDUSTLC666/dsh-ppt/issues/15)

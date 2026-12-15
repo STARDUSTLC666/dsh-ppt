@@ -698,6 +698,32 @@ const MOTION_HTML_CSS = `body.motion .slide.is-active{animation:slide-in .45s cu
 @keyframes slide-in{from{opacity:0;transform:translateY(24px)}to{opacity:1;transform:none}}@keyframes slide-push{from{opacity:.15;transform:translateX(56px)}to{opacity:1;transform:none}}@keyframes slide-wipe{from{clip-path:inset(0 100% 0 0);opacity:.6}to{clip-path:inset(0 0 0 0);opacity:1}}@keyframes slide-cover{from{opacity:.25;transform:translateY(36px) scale(.985)}to{opacity:1;transform:none}}@keyframes bullet-in{from{opacity:0;transform:translateY(14px)}to{opacity:1;transform:none}}
 body.motion .bullets li{opacity:0;animation:bullet-in .55s cubic-bezier(.22,.8,.36,1) forwards;animation-delay:calc(var(--i, 0)*90ms + .12s)}body.motion .slide[data-reveal="step"] [data-reveal-step]{opacity:0;transform:translateY(14px);transition:opacity .38s ease,transform .38s ease}body.motion .slide[data-reveal="step"] [data-reveal-step].is-revealed,body.overview .slide[data-reveal="step"] [data-reveal-step],body.is-embedded .slide[data-reveal="step"] [data-reveal-step]{opacity:1;transform:none}`
 
+// Distribute spare height around the main content. Takeaways and folios stay
+// below it. A flex basis, unlike a minimum height, yields to longer headings.
+const BODY_BLOCK = '.slide-inner > :is(.agenda-grid,.kpi-grid,.kpi-spotlight,.cards-grid,.process-grid,.pricing-grid,.iso-stack-board,.itree-board,.gantt-board,.deck-table)'
+const PROJECTION_CSS = `@media screen, print {
+${BODY_BLOCK}{flex:0 1 58%;margin-block:auto}
+${BODY_BLOCK} + .slide-takeaway{margin-top:0}
+.slide-inner > .deck-table{height:58%}
+.slide-inner > .process-grid.is-steps{flex-basis:42%}
+.slide-inner > .process-grid.is-steps .surface-card{justify-content:center;gap:18px}
+.slide-inner > .process-grid.is-steps .card-body{margin-top:10px}
+.slide-inner > .gantt-board .gantt-rows{flex:1}
+.slide-inner > .gantt-board .gantt-row{flex:1;align-items:stretch}
+.slide-inner > .gantt-board .gantt-label{align-items:center}
+.slide-inner > .gantt-board .gantt-track{height:auto;min-height:38px}
+.slide-inner > .gantt-board .gantt-bar{inset-block:18%}
+.slide-inner > .kpi-spotlight .kpi-sat-row{flex:1}
+.slide-inner > .itree-board .itree-branches,.slide-inner > .iso-stack-board .iso-stack-cards{align-self:stretch;justify-content:space-evenly}
+.slide-inner > .iso-stack-board .iso-stack-svg{max-height:min(52vh,370px)}
+.is-scaled-stage .slide-inner > .iso-stack-board .iso-stack-svg{max-height:370px}
+.slide-inner > .closing-shell{min-height:65%;justify-content:center}
+.slide-inner > .closing-shell .closing-cards{min-height:150px}
+.slide-inner > .cards-grid .surface-card{justify-content:center}
+body.is-scaled-stage:not(.overview) .slide:is(.slide--image,.slide--image-left,.slide--image-right,.slide--chart,.slide--chart-split){padding:0}
+body.is-scaled-stage:not(.overview) .media-canvas{flex:none}
+}`
+
 export function renderHtml(manifest, themeInput, languageInput, files = {}, opts = {}) {
   const t = themeInput?.id ? themeInput : resolveTheme(themeInput), tk = t.tokens
   const lang = languageInput?.id ? languageInput : resolveLanguage(languageInput), ui = lang.ui
@@ -760,9 +786,20 @@ ${treeShakenLayoutCss}
 ${needsMediaCss ? deckMedia.MEDIA_CSS : ''}
 ${VISUAL_CSS}
 ${hasTemplateMaster ? TEMPLATE_MASTER_CSS : ''}
-@media print{html,body{height:auto;overflow:visible;background:#fff}.slide-frame{position:relative;display:block !important}.slide{position:relative;display:block !important;height:100vh;page-break-after:always;padding:48px}${motion ? 'body.motion .bullets li{opacity:1 !important;transform:none !important;animation:none !important}body.motion .slide[data-reveal="step"] [data-reveal-step]{opacity:1 !important;transform:none !important;animation:none !important}' : ''}#progress,#hud,#notes-panel,#help-panel,#toast{display:none !important}}
+@media print{
+  @page{size:1280px 720px;margin:0}
+  html,body{height:auto;overflow:visible;background:#fff}
+  body #stage{position:static!important;display:block!important;overflow:visible;padding:0}
+  #stage .slide-frame{position:relative;display:block!important;width:100%;height:100vh;break-inside:avoid;transform:none!important;border:0}
+  #stage .slide-frame:not(:last-child){break-after:page}
+  #stage .slide{position:absolute;display:flex!important;width:100%;height:100%;padding:42px 52px;transform:none!important;animation:none!important;background-color:var(--bg);-webkit-print-color-adjust:exact;print-color-adjust:exact}
+  #stage .slide:is(.slide--image,.slide--image-left,.slide--image-right,.slide--chart,.slide--chart-split){padding:0}
+  ${motion ? 'body.motion .bullets li{opacity:1 !important;transform:none !important;animation:none !important}body.motion .slide[data-reveal="step"] [data-reveal-step]{opacity:1 !important;transform:none !important;animation:none !important}' : ''}
+  #progress,#hud,#notes-panel,#help-panel,#toast,#blank{display:none!important}
+}
 ${delivery.css}
 ${dataView.css}
+${PROJECTION_CSS}
 </style>
 </head>
 <body class="${motion ? 'motion' : 'no-motion'}">
@@ -792,7 +829,20 @@ ${slides}
   const syncNotes = () => { const notes = notesOf(index); notesText.textContent = notes || ui.noNotes; notesText.classList.toggle('is-empty', notes === ''); notesBtn.setAttribute('aria-expanded', notesOpen() ? 'true' : 'false'); updatePresenter(); };
   const isEmbedded = (() => { try { if (window.self !== window.top) return true; const sp = new URLSearchParams(window.location.search || ''); return sp.has('preview') || sp.has('static'); } catch (_) { return true; } })();
   if (isEmbedded) document.body.classList.add('is-embedded');
-  function fitStage() { if (document.body.classList.contains('overview')) { document.body.classList.remove('is-scaled-stage'); return; } const vw = window.innerWidth || 1280, vh = window.innerHeight || 720, sc = isEmbedded || vw < 1040 || vh < 600; document.body.classList.toggle('is-scaled-stage', sc); if (sc) document.documentElement.style.setProperty('--stage-scale', String(Math.max(0.2, Math.min(vw / 1280, vh / 720)))); }
+  function fitStage() {
+    if (document.body.classList.contains('overview') || window.matchMedia?.('print').matches) {
+      document.body.classList.remove('is-scaled-stage');
+      return;
+    }
+    const vw = window.innerWidth || 1280, vh = window.innerHeight || 720;
+    // Above the layout's 1560px content cap, enlarge the entire 16:9 canvas
+    // instead of leaving small cards between an anchored header and footer.
+    const scaleStage = isEmbedded || vw < 1040 || vh < 600 || vw > 1560 || vh > 900;
+    document.body.classList.toggle('is-scaled-stage', scaleStage);
+    if (scaleStage) document.documentElement.style.setProperty('--stage-scale', String(Math.min(vw / 1280, vh / 720)));
+  }
+  window.addEventListener('beforeprint', () => document.body.classList.remove('is-scaled-stage'));
+  window.addEventListener('afterprint', fitStage);
   const resetStepReveal = el => { if (el?.dataset?.reveal === 'step') el.querySelectorAll('[data-reveal-step]').forEach(n => n.classList.remove('is-revealed')); };
   const advanceStep = dir => {
     if (document.body.classList.contains('is-embedded')) return false;
