@@ -1,10 +1,13 @@
 # 更新记录
 
-## 待发布 / Unreleased
+## 1.3.2 (2026-12-15)
 
-- 大屏放映按 16:9 画布等比缩放，议程、指标、流程、甘特图和表格会利用标题和页脚之间的空间。修复窄屏预览中分层图和问题树挤成一列的问题。
+- 修复高分辨率显示器上 HTML 正文被压扁的问题。大屏放映按 16:9 画布等比缩放，议程、指标、流程、甘特图和表格会利用标题和页脚之间的空间。[#15](https://github.com/STARDUSTLC666/dsh-ppt/issues/15)
+- 修复窄屏预览中分层图和问题树挤成一列的问题。
 - 浏览器打印时每张幻灯片单独一页，保留主题底色和分步显示的内容。
+- 已导出的 HTML 保留原有布局。升级后请从原工程重新导出 HTML 以应用修复。
 - Scale the entire 16:9 stage on large screens and distribute slide content between the title and footer. Preserve diagram columns in narrow previews and print one slide per page.
+- Re-export existing HTML presentations from the original project to apply these layout fixes.
 
 ## 1.3.1 (2026-12-14)
 

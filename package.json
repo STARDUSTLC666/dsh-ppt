@@ -1,6 +1,6 @@
 {
   "name": "dsh-ppt",
-  "version": "1.3.1",
+  "version": "1.3.2",
   "description": "DeepSeek Harness 演示文稿插件。用 Markdown 大纲、Word、Excel、PDF 或 HTML 文件生成可编辑的 PPTX 和离线放映网页。支持 24 套主题预览、逐页编辑、旧 PPTX 翻新和公司母版复用。",
   "type": "module",
   "main": "lib/index.js",
