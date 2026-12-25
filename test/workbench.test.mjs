@@ -226,9 +226,56 @@ test('authenticated carrier only; original Host used across HTTP bridge and orig
   assert.equal(registrations.length, 2); assert.equal(registrations[0].path, PPT_WORKBENCH_ROUTE)
   assert.equal(registrations[1].path, PPT_DOWNLOAD_ROUTE); assert.deepEqual(registrations[1].methods, ['GET']); assert.equal(registrations[1].requestBody, 'buffered')
   assert.equal((await wb.fetch(request({ operation: 'list' }))).status, 200)
+  assert.equal((await wb.fetch(request({ operation: 'list' }, { origin: 'https://dsh.example.com', host: 'dsh.example.com', 'sec-fetch-site': 'same-origin' }))).status, 200)
+  assert.equal((await wb.fetch(request({ operation: 'list' }, { origin: 'https://dsh.example.com', host: 'dsh.example.com:443', 'sec-fetch-site': 'same-origin' }))).status, 200)
+  assert.equal((await wb.fetch(request({ operation: 'list' }, { origin: 'https://dsh.example.com', host: 'DSH.EXAMPLE.COM', 'sec-fetch-site': 'same-origin' }))).status, 200)
+  assert.equal((await wb.fetch(request({ operation: 'list' }, { origin: 'https://dsh.example.com:8443', host: 'dsh.example.com:8443', 'sec-fetch-site': 'same-origin' }))).status, 200)
+  assert.equal((await wb.fetch(request({ operation: 'list' }, { origin: 'https://dsh.example.com:8443', host: 'dsh.example.com', 'sec-fetch-site': 'same-origin' }))).status, 403)
+  assert.equal((await wb.fetch(request({ operation: 'list' }, { origin: 'https://dsh.example.com', host: 'dsh.example.com:80', 'sec-fetch-site': 'same-origin' }))).status, 403)
+  assert.equal((await wb.fetch(request({ operation: 'list' }, { origin: 'https://dsh.example.com', host: 'dsh.example.com', 'sec-fetch-site': 'cross-site' }))).status, 403)
+  assert.equal((await wb.fetch(request({ operation: 'list' }, { origin: 'https://dsh.example.com', host: 'user@dsh.example.com' }))).status, 403)
+  assert.equal((await wb.fetch(request({ operation: 'list' }, { origin: 'https://dsh.example.com', host: 'dsh.example.com/path' }))).status, 403)
+  assert.equal((await wb.fetch(request({ operation: 'list' }, { origin: 'https://user@dsh.example.com', host: 'dsh.example.com' }))).status, 403)
+  assert.equal((await wb.fetch(new Request('https://dsh.example.com' + PPT_WORKBENCH_ROUTE, { method: 'POST', headers: { 'content-type': 'application/json', 'x-dsh-ppt-action': '1', origin: 'http://dsh.example.com', host: 'dsh.example.com' }, body: JSON.stringify({ operation: 'list' }) }))).status, 403)
   assert.equal((await wb.fetch(request({ operation: 'list' }, { origin: 'https://evil.example' }))).status, 403)
   assert.equal((await wb.fetch(request({ operation: 'list' }, { 'sec-fetch-site': 'cross-site' }))).status, 403)
   assert.equal((await wb.fetch(request({ operation: 'list' }, { 'x-dsh-ppt-action': '' }))).status, 403)
+}))
+test('bridge checks the original authority on both project and download requests', () => fixture(async ({ created, wb }) => {
+  await wb.remember(created, {})
+  const id = (await wb.action({ operation: 'list' })).projects[0].id
+  const origin = 'https://dsh.example.com', host = 'dsh.example.com'
+  const cases = [
+    [200, { origin, host, 'sec-fetch-site': 'none' }],
+    [200, { origin: 'http://dsh.example.com', host: 'DSH.EXAMPLE.COM:80' }],
+    [200, { origin: 'https://[::1]', host: '[::1]:443' }],
+    [403, { origin, host, 'sec-fetch-site': 'same-site' }],
+    [403, { origin, host: 'other.example.com', 'x-forwarded-host': host }],
+    [403, { origin, host: '' }],
+    [403, { origin: '', host }],
+    [403, { origin: origin + '/a/..', host }],
+    [403, { origin: origin + '?', host }],
+    [403, { origin: 'https://@dsh.example.com', host }],
+    [403, { origin, host: host + '/' }],
+    [403, { origin, host: host + '#' }],
+    [403, { origin, host: '@' + host }],
+    [403, { origin, host: host + ':' }],
+  ]
+  for (const [status, headers] of cases) {
+    const result = await wb.fetch(request({ operation: 'list' }, headers))
+    assert.equal(result.status, status, 'POST ' + JSON.stringify(headers))
+    const file = await wb.fetchDownload(new Request('http://dsh.internal' + PPT_DOWNLOAD_ROUTE + `?id=${id}&kind=pptx&revision=0`, { headers }))
+    assert.equal(file.status, status, 'GET ' + JSON.stringify(headers))
+    await file.body?.cancel()
+  }
+  // Without the original Host, fall back to exact URL origin matching.
+  for (const [target, status] of [['https://dsh.example.com', 200], ['http://dsh.example.com', 403]]) {
+    const direct = new Request(target + PPT_WORKBENCH_ROUTE, {
+      method: 'POST', headers: { origin, 'content-type': 'application/json', 'x-dsh-ppt-action': '1' },
+      body: JSON.stringify({ operation: 'list' }),
+    })
+    assert.equal((await wb.fetch(direct)).status, status, target)
+  }
 }))
 test('attachment downloads return original bytes and refuse stale, unknown and cross-origin requests', () => fixture(async ({ created, wb }) => {
   await wb.remember(created, {}); const id = (await wb.action({ operation: 'list' })).projects[0].id
@@ -238,6 +285,9 @@ test('attachment downloads return original bytes and refuse stale, unknown and c
     assert.match(response.headers.get('content-disposition'), /^attachment;/)
     assert.deepEqual(Buffer.from(await response.arrayBuffer()), readFileSync(created.files[kind]))
   }
+  assert.equal((await download('pptx', 0, { origin: 'https://dsh.example.com', host: 'dsh.example.com' })).status, 200)
+  assert.equal((await download('pptx', 0, { origin: 'https://dsh.example.com', host: 'dsh.example.com:443' })).status, 200)
+  assert.equal((await download('pptx', 0, { origin: 'https://evil.example', host: 'dsh.example.com' })).status, 403)
   assert.equal((await download('pptx', 0, { origin: 'http://127.0.0.1:8182' })).status, 403)
   assert.equal((await download('pptx', 0, { 'sec-fetch-site': 'cross-site' })).status, 403)
   assert.equal((await download('env')).status, 400)

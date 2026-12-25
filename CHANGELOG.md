@@ -1,5 +1,12 @@
 # 更新记录
 
+## 1.3.3 (2026-12-26)
+
+- 修复通过 HTTPS 访问 DSH 时，演示文稿工作台加载项目列表或下载文件可能返回 403 的问题。反向代理需保留浏览器访问的主机名和端口。[#16](https://github.com/STARDUSTLC666/dsh-ppt/pull/16)
+- 工作台会识别主机名大小写和默认端口，继续拒绝跨站请求、主机名或端口不匹配的请求，以及格式异常的来源和主机头。
+- Fix 403 errors when opening projects or downloading files over HTTPS through the DSH bridge or a TLS-terminating proxy. Preserve the public Host header, including any non-default port.
+- Normalize host casing and default ports while rejecting malformed headers, cross-site requests and mismatched authorities.
+
 ## 1.3.2 (2026-12-15)
 
 - 修复高分辨率显示器上 HTML 正文被压扁的问题。大屏放映按 16:9 画布等比缩放，议程、指标、流程、甘特图和表格会利用标题和页脚之间的空间。[#15](https://github.com/STARDUSTLC666/dsh-ppt/issues/15)

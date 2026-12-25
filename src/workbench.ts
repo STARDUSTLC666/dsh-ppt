@@ -422,13 +422,29 @@ function fail(status: number, message: string, code?: string): Response {
   return json(status, { ok: false, message: bilingual ? bilingual.zh : message, messageEn: englishWorkbenchMessage(message), ...(code ? { code } : {}) })
 }
 
+// Check the serialized authority before URL normalization can discard empty
+// userinfo, paths, query delimiters or fragments. Browsers serialize IDNs as ASCII.
+const httpAuthority = /^(?:[a-z0-9._-]+|\[[a-f0-9:.]+\])(?::\d{1,5})?$/i
+
 function originVerdict(request: Request): Response | undefined {
   const site = request.headers.get('sec-fetch-site'), origin = request.headers.get('origin'), desktop = origin === 'dsh-app://app'
   if (site && !['same-origin', 'none'].includes(site) && !desktop) return fail(403, '拒绝跨站操作')
-  if (origin && !desktop) {
+  if (origin !== null && !desktop) {
     try {
+      const authority = /^https?:\/\/(.+)$/i.exec(origin)?.[1]
+      const hostHeader = request.headers.get('host')
+      if (!authority || !httpAuthority.test(authority) || (hostHeader !== null && !httpAuthority.test(hostHeader))) {
+        return fail(403, '无效来源')
+      }
       const source = new URL(origin), target = new URL(request.url)
-      if (!['http:', 'https:'].includes(source.protocol) || source.protocol !== target.protocol || source.host !== (request.headers.get('host') || target.host)) {
+      // The DSH bridge and TLS terminators expose an HTTP URL internally.
+      // Require the original Host for this exception. Never trust X-Forwarded-Host.
+      const bridgedTls = target.protocol === 'http:' && source.protocol === 'https:' && hostHeader !== null
+      if (source.protocol !== target.protocol && !bridgedTls) {
+        return fail(403, '拒绝跨源操作')
+      }
+      const expected = hostHeader ? new URL(`${source.protocol}//${hostHeader}`) : target
+      if (source.host !== expected.host) {
         return fail(403, '拒绝跨源操作')
       }
     } catch { return fail(403, '无效来源') }
