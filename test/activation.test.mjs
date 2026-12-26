@@ -73,3 +73,34 @@ test('UI-only hosts can mount the workbench but publish no agent tools', () => {
     inject(deps, cb) { if (deps.length === 1 && deps[0] === 'connection') cb({ connection: { fetch: { register(route) { routes.push(route) } } } }) } })
   assert.equal(routes.length, 2)
 })
+
+test('DSH 0.3 can inject updates before registering the PPT skill and session tools (#17)', () => {
+  const tools = new Set(), skills = new Set(), cleanup = []
+  const agent = {
+    ctx: { tools: { register(tool) { tools.add(tool.name); return () => tools.delete(tool.name) } } },
+    session: { snapshotEvents: () => [user('skill-invocation', 'dsh-ppt')] },
+  }
+  const profile = { dir: 'unused' }
+  let rootReads = 0
+  const root = { get(name) { assert.equal(name, 'profileContext'); rootReads++; return profile } }
+  const host = {
+    [Symbol.for('cordis.root')]: root,
+    get root() { throw new Error('cannot get property "root" without inject') },
+    get(name) { if (name === 'profileContext') return profile },
+    agents: { list: () => [agent] },
+    skills: { register(skill) { skills.add(skill.name); return () => skills.delete(skill.name) } },
+    inject(services, attach) {
+      if (services.includes('profileContext') || (services.length === 1 && services[0] === 'agents')) attach(this)
+    },
+    on() { return () => {} },
+    effect(setup) { cleanup.push(setup()) },
+  }
+  apply(host)
+  assert.equal(rootReads, 1)
+  assert.ok(skills.has('dsh-ppt'))
+  assert.equal(tools.size, 13)
+  assert.ok(tools.has('ppt_create'))
+  for (const dispose of cleanup.reverse()) dispose()
+  assert.equal(skills.size, 0)
+  assert.equal(tools.size, 0)
+})

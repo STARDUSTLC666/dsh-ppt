@@ -1,5 +1,10 @@
 # 更新记录
 
+## 1.3.5 (2026-12-26)
+
+- 修复 DSH 0.3.0-rc.3 启动时更新组件报 `cannot get property "root" without inject` 的问题。服务端和网页端均兼容新旧版 Cordis，保留会话按需加载 PPT 工具的行为。[#17](https://github.com/STARDUSTLC666/dsh-ppt/issues/17)
+- Fix the host and browser update hooks on DSH 0.3.0-rc.3. Keep support for older Cordis versions and load PPT tools only in sessions that use the skill.
+
 ## 1.3.4 (2026-12-26)
 
 - 修复快速切页和连续保存时，旧请求覆盖当前页面或丢失输入的问题。发生冲突时保留本页修改，并修正另存副本的快捷键。
