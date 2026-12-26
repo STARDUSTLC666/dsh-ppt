@@ -1,0 +1,67 @@
+name: Release dsh-ppt 1.3.4
+on:
+  push:
+    branches: ['release/v1.3.4']
+permissions: {}
+concurrency: release-dsh-ppt-1.3.4
+env:
+  EXPECTED: 'df48fae64c50bf4a479ca3b52d91dbb0359a656b'
+  RELEASE_VERSION: '1.3.4'
+  FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: true
+jobs:
+  dispatch:
+    if: github.event.created && github.repository == 'STARDUSTLC666/dsh-ppt' && github.actor == github.repository_owner
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      contents: read
+      actions: write
+    steps:
+      - name: Dispatch existing trusted workflow on the tested commit and wait for success
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          repo="$GITHUB_REPOSITORY"
+          test "$(gh api "repos/$repo/git/ref/heads/master" --jq .object.sha)" = "$EXPECTED"
+          test "$(gh api "repos/$repo/commits/$GITHUB_SHA" --jq '.parents[0].sha')" = "$EXPECTED"
+          runs() { gh api "repos/$repo/actions/workflows/publish.yml/runs?event=workflow_dispatch&head_sha=$EXPECTED&branch=master"; }
+          last=$(runs | jq '.workflow_runs[0].id // 0')
+          gh workflow run publish.yml --repo "$repo" --ref master -f version="$RELEASE_VERSION" -f publish=true
+          for i in {1..100}; do
+            run=$(runs | jq -r --argjson last "$last" '.workflow_runs[] | select(.id > $last) | [.id, .status, .conclusion] | @tsv' | tail -1)
+            if [[ -n "$run" ]]; then
+              read -r id status result <<< "$run"
+              echo "Publish npm run $id $status $result"
+              if [[ "$status" == completed ]]; then test "$result" = success; exit 0; fi
+            fi
+            sleep 10
+          done
+          exit 1
+  release:
+    needs: dispatch
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          ref: 'df48fae64c50bf4a479ca3b52d91dbb0359a656b'
+          persist-credentials: false
+      - name: Verify published bytes against local acceptance
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED"
+          digest=$(curl -fsSL --retry 4 "https://registry.npmjs.org/dsh-ppt/-/dsh-ppt-1.3.4.tgz" | openssl dgst -sha512 -binary | openssl base64 -A)
+          test "sha512-$digest" = 'sha512-3/jnxEjHaROuCaBqYWxb/A3kOJi/3rlknU5nHvFoBYVOGUNrAYPdmneIpIeI8dzcAuO0d3R3vuFJS2ELv5h5JA=='
+      - name: Create tag and GitHub Release for the tested commit
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          node --input-type=module <<'NODE'
+          import { publishGitHubRelease } from './.github/scripts/github-release.mjs'
+          await publishGitHubRelease({ name: 'dsh-ppt', version: '1.3.4' }, process.env.GITHUB_REPOSITORY, process.env.EXPECTED)
+          NODE
