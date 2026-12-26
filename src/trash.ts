@@ -24,7 +24,7 @@ function formatXdgDeletionDate(d: Date): string {
 function moveAcrossDevices(src: string, dest: string, isDir: boolean): void {
   try { renameSync(src, dest) } catch (error) {
     if ((error as NodeJS.ErrnoException)?.code !== 'EXDEV') throw error
-    cpSync(src, dest, { recursive: isDir })
+    cpSync(src, dest, { recursive: isDir, preserveTimestamps: true, force: false, errorOnExist: true })
     rmSync(src, { recursive: isDir, force: true })
   }
 }
@@ -70,13 +70,27 @@ function isWindowsNetworkPath(targetPath: string): boolean {
   return process.platform === 'win32' && /^[/\\]{2}/.test(targetPath) && !/^\\\\\?\\[A-Za-z]:\\/.test(targetPath)
 }
 
-function validateTargets(targetPaths: string[]): { existing: Array<{ path: string; isDir: boolean }>; missing: string[] } {
-  const existing: Array<{ path: string; isDir: boolean }> = [], missing: string[] = []
-  for (const targetPath of targetPaths) {
+interface TrashTarget { path: string; isDir: boolean; identity: string }
+function identity(st: import('node:fs').BigIntStats): string {
+  return [st.dev, st.ino, st.ctimeNs, st.size].join(':')
+}
+
+function unchanged(item: TrashTarget): boolean {
+  const current = lstatSync(item.path, { bigint: true, throwIfNoEntry: false })
+  if (!current) return false
+  if (current.isSymbolicLink() || identity(current) !== item.identity) {
+    throw new Error('文件已被修改，已停止移动，请重新检查 / File changed during removal. Review the files and try again.')
+  }
+  return true
+}
+
+function validateTargets(targetPaths: string[]): { existing: TrashTarget[]; missing: string[] } {
+  const existing: TrashTarget[] = [], missing: string[] = []
+  for (const targetPath of new Set(targetPaths)) {
     if (!targetPath || !isAbsolute(targetPath)) throw new Error('移入回收站需要绝对路径')
     if (isWindowsNetworkPath(targetPath)) throw new Error('网络共享路径不支持系统回收站，请改用「仅移出列表」或手动清理')
     let stat
-    try { stat = lstatSync(targetPath) } catch (error) {
+    try { stat = lstatSync(targetPath, { bigint: true }) } catch (error) {
       const code = (error as NodeJS.ErrnoException)?.code
       if (code === 'ENOENT' || code === 'ENOTDIR') { missing.push(targetPath); continue }
       throw error
@@ -84,7 +98,7 @@ function validateTargets(targetPaths: string[]): { existing: Array<{ path: strin
     if (stat.isSymbolicLink()) throw new Error('拒绝将符号链接移入回收站')
     const isDir = stat.isDirectory()
     if (!isDir && !stat.isFile()) throw new Error('仅支持将普通文件或目录移入回收站')
-    existing.push({ path: targetPath, isDir })
+    existing.push({ path: targetPath, isDir, identity: identity(stat) })
   }
   return { existing, missing }
 }
@@ -120,13 +134,16 @@ export async function movePathsToTrash(
   const moved: string[] = []
   for (const item of existing) {
     signal?.throwIfAborted()
+    if (!unchanged(item)) { missing.push(item.path); continue }
     try {
       await execFileAsync(isMac ? '/usr/bin/trash' : 'gio', isMac ? [item.path] : ['trash', '--', item.path], { timeout: 15_000, signal })
-      if (existsSync(item.path)) fallback(item.path, item.isDir)
     } catch (error) {
       if ((error as Error)?.name === 'AbortError') throw error
-      fallback(item.path, item.isDir)
     }
+    signal?.throwIfAborted()
+    // The OS call may already have moved the original. Never move a replacement
+    // that appeared at the same path while the native command was running.
+    if (unchanged(item)) fallback(item.path, item.isDir)
     moved.push(item.path)
   }
   return { moved, missing }

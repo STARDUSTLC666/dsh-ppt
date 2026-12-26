@@ -21,6 +21,7 @@ const ABSORB_PPTX_LIMIT = 24 * 1024 * 1024
 const FILE_LIMIT = 64 * 1024 * 1024
 const BUNDLE_LIMIT = 128 * 1024 * 1024
 const RECENT_PROJECT_LIMIT = 100
+const CATALOG_LIMIT = 8 * 1024 * 1024
 const UPLOAD_ONLY_ERR = '图片必须从面板上传，不能读取其他本地文件'
 const BRAND_ERR = '品牌设置无效：请检查 #RRGGBB 颜色、安全字体名称、页脚长度或面板上传的 PNG/JPEG Logo'
 const PPTX_UPLOAD_ERR = '请选择有效的参考 PPTX 文件（24 MiB 以内）'
@@ -65,7 +66,7 @@ const DOWNLOAD_EXT: Record<string, string> = {
   onepager: 'html', 'social-carousel': 'html',
 }
 
-type Project = { id: string; path: string; title: string; updatedAt: string; theme?: string; slideCount?: number; revision?: number; modelRoute?: ModelRoute }
+type Project = { id: string; deckId?: string; jsonSha256?: string; path: string; title: string; updatedAt: string; theme?: string; slideCount?: number; revision?: number; modelRoute?: ModelRoute }
 type RemovedProject = Pick<Project, 'id' | 'path'> & { removed: true }
 type Render = { revision: number; pngPaths: string[]; pngHashes: string[]; missingFonts?: string[]; sourceSha256: string }
 type WorkbenchEngine = DeckEngine & { readDeckProject(options: Record<string, unknown>): { manifest: any; path: string }; absorbPptx?(options: any): Promise<any> }
@@ -98,9 +99,13 @@ function projectId(id: unknown): string {
   return id
 }
 
-function ordinaryFile(path: string): Buffer {
+function checkOrdinaryFile(path: string): void {
   const stat = lstatSync(path)
   if (!stat.isFile() || stat.isSymbolicLink() || stat.size > FILE_LIMIT) throw new Error('文件不是普通文件或超过 64 MiB')
+}
+
+function ordinaryFile(path: string): Buffer {
+  checkOrdinaryFile(path)
   return readFileSync(path)
 }
 
@@ -509,9 +514,13 @@ export class PptWorkbench {
   }
 
   private decksDir(): string { const dir = join(dirname(this.catalogPath), 'workbench-decks'); mkdirSync(dir, { recursive: true }); return dir }
-  private tombstone(id: string, path: string): void { this.appendCatalog({ id, path, removed: true }); this.renders.delete(id) }
+  private tombstones(entries: Project[]): void {
+    if (!entries.length) return
+    this.appendCatalog(entries.map(({ id, path }) => ({ id, path, removed: true })))
+    for (const entry of entries) this.renders.delete(entry.id)
+  }
 
-  private collectProjectArtifacts(entry: Project): { targets: string[]; existingNames: string[]; keptExtras: string[]; missing: boolean } {
+  private collectProjectArtifacts(entry: Project, verify = false): { targets: string[]; existingNames: string[]; keptExtras: string[]; missing: boolean } {
     const files = pathsFor(entry.path), targets: string[] = []
     let jsonExists = false
     try {
@@ -521,12 +530,29 @@ export class PptWorkbench {
       jsonExists = true
     } catch (error) { if (!isMissingPath(error)) throw error }
     if (!jsonExists) return { targets: [], existingNames: [], keptExtras: [], missing: true }
+    // A path alone cannot distinguish an older listing from a replacement file.
+    const jsonBytes = verify ? ordinaryFile(entry.path) : undefined
+    if (jsonBytes && entry.jsonSha256 && entry.jsonSha256 !== digest(jsonBytes)) {
+      throw new Error('工程已被修改，请重新检查工程后再移入回收站 / Project changed. Review it again before moving files to the Recycle Bin.')
+    }
+    const source = jsonBytes ? JSON.parse(jsonBytes.toString('utf8')) : undefined
+    if (verify && (!source || source.schemaVersion !== 1 || typeof source.deckId !== 'string'
+      || entry.deckId && source.deckId !== entry.deckId || entry.revision !== undefined && source.revision !== entry.revision)) {
+      throw new Error('工程已被修改，请重新检查工程后再移入回收站 / Project changed. Review it again before moving files to the Recycle Bin.')
+    }
     // Strict order: .pptx -> .html -> .json so if PPTX is locked, JSON remains recoverable.
     for (const candidate of [files.pptx, files.html, files.json]) {
       try {
         const st = lstatSync(candidate)
         if (st.isSymbolicLink()) throw new Error('拒绝将符号链接移入回收站')
-        if (st.isFile()) targets.push(candidate)
+        if (!st.isFile()) throw new Error('仅支持将普通文件或目录移入回收站')
+        if (verify && candidate !== files.json) {
+          const kind = candidate === files.pptx ? 'pptx' : 'html'
+          if (source.artifacts?.[kind] !== digest(ordinaryFile(candidate))) {
+            throw new Error('成品已被修改或缺少校验记录，已保留工程。请检查后手动清理 / Output changed or cannot be verified. Review files before removing them manually.')
+          }
+        }
+        targets.push(candidate)
       } catch (error) { if (!isMissingPath(error)) throw error }
     }
     const keptExtras: string[] = []
@@ -543,6 +569,7 @@ export class PptWorkbench {
       for (const file of targets) {
         signal?.throwIfAborted()
         const outcome = await this.customTrashPath(file, signal)
+        if (existsSync(file)) throw new Error('文件正被其他程序占用或无法移入系统回收站')
         if (!outcome || outcome.moved !== false) moved.push(basename(file))
       }
       return moved
@@ -550,9 +577,53 @@ export class PptWorkbench {
     return (await movePathsToTrash(targets, signal)).moved.map(p => basename(p))
   }
 
+  private async trashProjects(entries: Project[], signal?: AbortSignal): Promise<string[]> {
+    if (!entries.length) return []
+    // Preflight the complete batch before moving files, including the index writes.
+    const bytes = entries.reduce((n, { id, path }) => n + Buffer.byteLength(JSON.stringify({ id, path, removed: true })) + 1, 1)
+    if (lstatSync(this.catalogPath).size + bytes > CATALOG_LIMIT) throw new Error('项目索引已满，请备份后整理 projects.jsonl')
+    const locks: string[] = [], targets: string[] = []
+    try {
+      for (const entry of entries) {
+        if (locks.length) await new Promise<void>(done => setImmediate(done))
+        signal?.throwIfAborted()
+        try {
+          if (realpathSync(entry.path) !== entry.path) throw new Error('项目位置已改变，请在对话中重新检查')
+        } catch (error) {
+          if (isMissingPath(error)) continue
+          throw error
+        }
+        // Share the engine's commit lock through the asynchronous OS trash call.
+        const lock = entry.path + '.dsh-ppt-lock'
+        try {
+          writeFileSync(lock, '', { flag: 'wx', mode: 0o600 })
+        } catch (error) {
+          if ((error as NodeJS.ErrnoException).code === 'EEXIST') throw new Error('该工程正在被另一次修改，请稍后重试')
+          throw error
+        }
+        locks.push(lock)
+        targets.push(...this.collectProjectArtifacts(entry, true).targets)
+      }
+      let moved: string[]
+      try {
+        moved = await this.trashTargets(targets, signal)
+      } catch (error) {
+        this.tombstones(entries.filter(entry => !existsSync(entry.path)))
+        throw error
+      }
+      if (entries.some(entry => existsSync(entry.path))) throw new Error('工程已被修改，请重新检查后再移入回收站')
+      this.tombstones(entries)
+      return moved
+    } finally {
+      for (const lock of locks) rmSync(lock, { force: true })
+    }
+  }
+
   private catalog(): Project[] {
-    if (!existsSync(this.catalogPath)) return []
-    if (lstatSync(this.catalogPath).size > 8 * 1024 * 1024) throw new Error('项目索引超过 8 MiB，请备份后整理 projects.jsonl')
+    const info = lstatSync(this.catalogPath, { throwIfNoEntry: false })
+    if (!info) return []
+    if (!info.isFile()) throw new Error('项目索引不是普通文件，已保留原文件 / The project catalog is not a regular file.')
+    if (info.size > CATALOG_LIMIT) throw new Error('项目索引超过 8 MiB，请备份后整理 projects.jsonl')
     const rows = new Map<string, Project>()
     for (const line of readFileSync(this.catalogPath, 'utf8').split('\n')) {
       try {
@@ -563,6 +634,8 @@ export class PptWorkbench {
           rows.delete(row.id)
           rows.set(row.id, {
             id: row.id, path: row.path, title: row.title, updatedAt: row.updatedAt,
+            ...(typeof row.deckId === 'string' ? { deckId: row.deckId } : {}),
+            ...(typeof row.jsonSha256 === 'string' ? { jsonSha256: row.jsonSha256 } : {}),
             ...(typeof row.theme === 'string' ? { theme: row.theme } : {}),
             ...(Number.isInteger(row.slideCount) ? { slideCount: row.slideCount } : {}),
             ...(Number.isInteger(row.revision) ? { revision: row.revision } : {}),
@@ -591,8 +664,10 @@ export class PptWorkbench {
     if (typeof file !== 'string') return
     exec?.signal?.throwIfAborted()
     const path = realpathSync(resolve(exec?.agent?.session.header.cwd ?? process.cwd(), file))
-    ordinaryFile(path)
-    const { manifest } = (await this.loadEngine()).readDeckProject({ deckPath: path })
+    const engine = await this.loadEngine()
+    exec?.signal?.throwIfAborted()
+    const jsonSha256 = digest(ordinaryFile(path))
+    const { manifest } = engine.readDeckProject({ deckPath: path })
     if (manifest.schemaVersion !== 1 || typeof manifest.deckId !== 'string' || manifest.slides.some((s: any) => typeof s.id !== 'string')) return
     let route = exec?.agent?.session.requestContext?.()
     if (!route?.provider || !route?.model) route = exec?.agent?.session.requestHeader?.()?.config
@@ -600,7 +675,8 @@ export class PptWorkbench {
       ? { provider: route.provider, model: route.model }
       : this.catalog().find(p => p.path === path)?.modelRoute
     this.appendCatalog({
-      id: digest(path), path, title: manifest.title, updatedAt: new Date().toISOString(),
+      id: digest(path), path, jsonSha256, title: manifest.title, updatedAt: new Date().toISOString(),
+      ...(result.deckId === manifest.deckId ? { deckId: manifest.deckId } : {}),
       ...(typeof manifest.theme === 'string' ? { theme: manifest.theme } : {}),
       ...(Array.isArray(manifest.slides) ? { slideCount: manifest.slides.length } : {}),
       ...(Number.isInteger(manifest.revision) ? { revision: manifest.revision } : {}),
@@ -608,39 +684,51 @@ export class PptWorkbench {
     })
   }
 
-  private appendCatalog(row: Project | RemovedProject): void {
+  private appendCatalog(row: Project | RemovedProject[]): void {
     mkdirSync(dirname(this.catalogPath), { recursive: true })
-    const fd = openSync(this.catalogPath, 'a+')
+    const existing = lstatSync(this.catalogPath, { throwIfNoEntry: false })
+    if (existing && !existing.isFile()) throw new Error('项目索引不是普通文件，已保留原文件 / The project catalog is not a regular file.')
+    const fd = openSync(this.catalogPath, 'a+', 0o600)
     try {
       const info = fstatSync(fd), tail = Buffer.alloc(1)
       const prefix = info.size && readSync(fd, tail, 0, 1, info.size - 1) === 1 && tail[0] !== 10 ? '\n' : ''
-      const line = prefix + JSON.stringify(row) + '\n'
-      if (info.size + Buffer.byteLength(line) > 8 * 1024 * 1024) throw new Error('项目索引已满，请备份后整理 projects.jsonl')
-      appendFileSync(fd, line)
+      const line = prefix + (Array.isArray(row) ? row : [row]).map(item => JSON.stringify(item)).join('\n') + '\n'
+      if (info.size + Buffer.byteLength(line) > CATALOG_LIMIT) throw new Error('项目索引已满，请备份后整理 projects.jsonl')
+      appendFileSync(fd, line, { flush: true })
     } finally { closeSync(fd) }
   }
 
-  private async project(id: unknown) {
+  private async project(id: unknown, fingerprint = false) {
     const key = projectId(id), entry = this.catalog().find(row => row.id === key)
     if (!entry) throw new Error('项目不在本机索引中，请先在对话中创建或检查演示文稿')
     try {
       if (realpathSync(entry.path) !== entry.path) throw new Error('项目位置已改变，请在对话中重新检查')
-      ordinaryFile(entry.path)
+      checkOrdinaryFile(entry.path)
     } catch (error) {
       if (isMissingPath(error)) throw new MissingProjectFile()
       throw error
     }
     const engine = await this.loadEngine()
-    return { entry, engine, manifest: engine.readDeckProject({ deckPath: entry.path }).manifest, files: pathsFor(entry.path) }
+    // A CLI edit can change the file before the catalog is refreshed. An open
+    // editor must be tied to the actual JSON it loaded, not an older list row.
+    const jsonSha256 = fingerprint ? digest(ordinaryFile(entry.path)) : undefined
+    const { manifest } = engine.readDeckProject({ deckPath: entry.path })
+    if (entry.deckId && manifest.deckId !== entry.deckId) throw new Error('工程已被修改，请在对话中重新检查工程 / This path now contains a different project. Check it again in chat.')
+    return { entry, engine, manifest, files: pathsFor(entry.path), jsonSha256 }
   }
 
   private async view(id: unknown) {
-    const { entry, engine, manifest, files } = await this.project(id)
+    const { entry, engine, manifest, files, jsonSha256 } = await this.project(id, true)
     const check = bilingualQuality(engine.checkDeck({ deckPath: entry.path }))
     let html = ''
     try { html = ordinaryFile(files.html).toString('utf8') } catch { /* legacy JSON-only project */ }
     const render = this.renders.get(entry.id)
-    const currentRender = render && render.revision === manifest.revision && digest(ordinaryFile(files.pptx)) === render.sourceSha256 ? render : undefined
+    let currentRender: Render | undefined
+    if (render && render.revision === manifest.revision) {
+      try { if (digest(ordinaryFile(files.pptx)) === render.sourceSha256) currentRender = render }
+      catch { /* A missing output must not prevent recovery from JSON via Save a copy. */ }
+    }
+    if (render && !currentRender) this.renders.delete(entry.id)
     const langCode = manifest.language === 'en' ? 'en' : 'zh'
     const rawPace = engine.computePaceBudget?.(manifest, manifest.targetMinutes) ?? computePaceBudgetFallback(manifest, manifest.targetMinutes)
     const overrunSlides = Array.isArray(rawPace?.overrunSlides) ? rawPace.overrunSlides : (Array.isArray(rawPace?.overBudgetSlides) ? rawPace.overBudgetSlides : [])
@@ -654,7 +742,7 @@ export class PptWorkbench {
     return {
       ok: true,
       project: {
-        ...entry, deckId: manifest.deckId, revision: manifest.revision, theme: manifest.theme ?? 'data',
+        ...entry, jsonSha256, title: manifest.title, slideCount: manifest.slides.length, deckId: manifest.deckId, revision: manifest.revision, theme: manifest.theme ?? 'data',
         taste: manifest.taste ?? null, brand: manifest.brand ?? null, brandKit: manifest.brandKit ?? null,
         evidence: Array.isArray(manifest.evidence) ? manifest.evidence : [], revisionDiff: computeRevisionDiff(manifest),
         targetMinutes: manifest.targetMinutes ?? null, paceBudget,
@@ -667,10 +755,46 @@ export class PptWorkbench {
     }
   }
 
-  private revision(body: Record<string, unknown>, manifest: any) {
-    if (!Number.isSafeInteger(body.expectedRevision) || body.expectedRevision !== manifest.revision) {
+  private revision(body: Record<string, unknown>, manifest: any, path: string) {
+    if (!Number.isSafeInteger(body.expectedRevision) || body.expectedRevision !== manifest.revision
+      || body.expectedDeckId !== undefined && body.expectedDeckId !== manifest.deckId
+      || body.expectedJsonSha256 !== undefined && body.expectedJsonSha256 !== digest(ordinaryFile(path))) {
       throw new Error('项目已被修改，请重新打开后再编辑；当前输入保留')
     }
+  }
+
+  private catalogSelection(body: Record<string, unknown>, batch = false): Project[] {
+    const raw = batch ? body.ids : [body.id]
+    if (!Array.isArray(raw) || !raw.length || raw.length > 100) throw new Error('请选择 1–100 个项目进行批量操作')
+    const ids = new Set(raw.map(projectId))
+    // Older clients only supplied ids. Once a snapshot is supplied, require
+    // exactly one precondition per id and check the entire set before moving.
+    const expected = new Map<string, Record<string, unknown>>()
+    if (!batch) expected.set(projectId(body.id), body)
+    else if (body.expectedProjects !== undefined) {
+      const rows = body.expectedProjects
+      const invalid = '项目版本信息不完整，请重新选择项目 / Select the projects again to refresh their versions.'
+      if (!Array.isArray(rows) || rows.length !== ids.size) throw new Error(invalid)
+      for (const row of rows) {
+        if (!row || !ids.has(row.id) || expected.has(row.id)
+          || [row.expectedRevision, row.expectedDeckId, row.expectedJsonSha256, row.expectedUpdatedAt].every(value => value === undefined)) throw new Error(invalid)
+        expected.set(row.id, row)
+      }
+    }
+    const byId = new Map(this.catalog().map(row => [row.id, row]))
+    const entries: Project[] = []
+    for (const id of ids) {
+      const entry = byId.get(id), snapshot = expected.get(id)
+      if (!entry) continue // Idempotent retry after a partially completed OS trash operation.
+      if (snapshot && (snapshot.expectedRevision !== undefined && snapshot.expectedRevision !== entry.revision
+        || snapshot.expectedDeckId !== undefined && snapshot.expectedDeckId !== entry.deckId
+        || snapshot.expectedJsonSha256 !== undefined && snapshot.expectedJsonSha256 !== entry.jsonSha256
+        || snapshot.expectedUpdatedAt !== undefined && snapshot.expectedUpdatedAt !== entry.updatedAt)) {
+        throw new Error('项目已被修改，请刷新列表并重新确认 / The project has changed. Refresh the list and confirm again.')
+      }
+      entries.push(entry)
+    }
+    return entries
   }
 
   private themeId(value: unknown): string {
@@ -1020,8 +1144,7 @@ export class PptWorkbench {
       return { name: stem + '.qa-prep.md', bytes: strToU8(engine.renderQaPrepMarkdown(manifest, manifest.language)) }
     }
     if (kind === 'handout') {
-      const handoutPath = entry.path.slice(0, -5) + '.handout.md'
-      if (existsSync(handoutPath)) return { name: basename(handoutPath), bytes: ordinaryFile(handoutPath) }
+      // The sibling .md can be an older export or a user-edited file. Render this revision in memory.
       const md = engine.renderHandoutMarkdown?.(manifest, manifest.language) ?? speakerNotes(manifest)
       return { name: stem + '.handout.md', bytes: strToU8(md) }
     }
@@ -1056,52 +1179,32 @@ export class PptWorkbench {
     const op = body.operation
     if (op === 'list') return { ok: true, projects: this.recentProjects() }
     if (op === 'inspect-project-files') {
-      const entry = this.catalog().find(row => row.id === projectId(body.id))
+      const [entry] = this.catalogSelection(body)
       if (!entry) return { ok: true, files: [], keptExtras: [], missing: true }
       const info = this.collectProjectArtifacts(entry)
       return { ok: true, files: info.existingNames, keptExtras: info.keptExtras, missing: info.missing }
     }
     if (op === 'remove-project') {
-      const id = projectId(body.id), entry = this.catalog().find(row => row.id === id)
-      if (entry) this.tombstone(id, entry.path)
+      const [entry] = this.catalogSelection(body)
+      if (entry) this.tombstones([entry])
       return { ok: true, projects: this.recentProjects() }
     }
     if (op === 'remove-projects') {
-      const rawIds = Array.isArray(body.ids) ? body.ids : []
-      if (!rawIds.length || rawIds.length > 100) throw new Error('请选择 1–100 个项目进行批量操作')
-      const byId = new Map(this.catalog().map(row => [row.id, row]))
-      let removedCount = 0
-      for (const id of new Set(rawIds.map(projectId))) {
-        const entry = byId.get(id)
-        if (entry) { this.tombstone(id, entry.path); removedCount++ }
-      }
-      return { ok: true, removedCount, projects: this.recentProjects() }
+      const entries = this.catalogSelection(body, true)
+      this.tombstones(entries)
+      return { ok: true, removedCount: entries.length, projects: this.recentProjects() }
     }
     if (op === 'trash-project') {
       if (body.confirmed !== true) throw new Error('请确认后再将工程文件移入系统回收站')
-      const id = projectId(body.id), entry = this.catalog().find(row => row.id === id)
+      const [entry] = this.catalogSelection(body)
       if (!entry) return { ok: true, trashedFiles: [], projects: this.recentProjects() }
-      const trashedFiles = await this.trashTargets(this.collectProjectArtifacts(entry).targets, signal)
-      this.tombstone(id, entry.path)
+      const trashedFiles = await this.trashProjects([entry], signal)
       return { ok: true, trashedFiles, projects: this.recentProjects() }
     }
     if (op === 'trash-projects') {
       if (body.confirmed !== true) throw new Error('请确认后再将所选工程文件移入系统回收站')
-      const rawIds = Array.isArray(body.ids) ? body.ids : []
-      if (!rawIds.length || rawIds.length > 100) throw new Error('请选择 1–100 个项目进行批量操作')
-      const byId = new Map(this.catalog().map(row => [row.id, row]))
-      const entries = [...new Set(rawIds.map(projectId))].map(id => byId.get(id)).filter((r): r is Project => Boolean(r))
-      const allTargets: string[] = []
-      for (const entry of entries) {
-        const info = this.collectProjectArtifacts(entry)
-        if (!info.missing) allTargets.push(...info.targets)
-      }
-      let trashedFiles: string[] = []
-      try { trashedFiles = await this.trashTargets(allTargets, signal) } catch (error) {
-        for (const e of entries) if (!existsSync(e.path)) this.tombstone(e.id, e.path)
-        throw error
-      }
-      for (const e of entries) this.tombstone(e.id, e.path)
+      const entries = this.catalogSelection(body, true)
+      const trashedFiles = await this.trashProjects(entries, signal)
       return { ok: true, trashedCount: entries.length, trashedFiles, projects: this.recentProjects() }
     }
     if (op === 'catalog-meta') {
@@ -1223,7 +1326,7 @@ export class PptWorkbench {
       const shared = { bytes, theme, ...(chromeStyle ? { chromeStyle } : {}), modernize, preserveSourceTheme, signal }
       if (body.id !== undefined && body.id !== null && body.id !== '') {
         const { entry, manifest } = await this.project(body.id)
-        this.revision(body, manifest)
+        this.revision(body, manifest, entry.path)
         const projectDir = dirname(entry.path)
         return withTempFile(projectDir, '.import-', '.pptx', bytes, async pptxPath => {
           const synced = await engine.importPptxDeck({ ...shared, pptxPath, targetProjectDir: projectDir, deckPath: entry.path })
@@ -1257,7 +1360,7 @@ export class PptWorkbench {
     if (op === 'coach-finish') return { ok: true, run: this.coaching.finish(context, body.runId) }
     if (op === 'coach-delete') return { ok: true, ...this.coaching.remove(context, body.runId) }
     if (op === 'absorb-upload') {
-      if (body.expectedRevision !== undefined) this.revision(body, manifest)
+      if (body.expectedRevision !== undefined) this.revision(body, manifest, entry.path)
       forbidKeys(body, ['pptxPath', 'path'])
       if (typeof engine.absorbPptx !== 'function') throw new Error('当前引擎版本暂不支持参考 PPTX 吸收')
       const saveExemplarAs = typeof body.saveExemplarAs === 'string' && /^[a-z0-9\u4e00-\u9fff-]{1,64}$/i.test(body.saveExemplarAs.trim()) ? body.saveExemplarAs.trim() : undefined
@@ -1289,7 +1392,7 @@ export class PptWorkbench {
       }
     }
     if (op === 'save-brand-kit') {
-      if (body.expectedRevision !== undefined) this.revision(body, manifest)
+      if (body.expectedRevision !== undefined) this.revision(body, manifest, entry.path)
       if (typeof engine.saveWorkspaceBrandKit !== 'function') throw new Error('当前引擎版本暂不支持保存企业品牌宪章')
       const activeBrand = manifest.brand && typeof manifest.brand === 'object' ? { ...manifest.brand } : {}
       const tm = activeBrand.templateMaster && typeof activeBrand.templateMaster === 'object' ? activeBrand.templateMaster : undefined
@@ -1311,6 +1414,7 @@ export class PptWorkbench {
       return { ok: true, savedBrandKit: true, name: saved.brandKit?.name ?? kitName, hasTemplateMaster: Boolean(saved.brandKit?.templateMaster) }
     }
     if (op === 'download') {
+      if (body.expectedRevision !== undefined) this.revision(body, manifest, entry.path)
       const kind = String(body.kind)
       if (!SIMPLE_DOWNLOAD_KINDS.has(kind)) throw new Error('不支持此文件类型')
       const { name, bytes } = this.buildExportArtifact(kind, entry, manifest, files, engine, { ratio: body.ratio, format: body.format })
@@ -1325,7 +1429,7 @@ export class PptWorkbench {
       return { ok: true, data: 'data:image/png;base64,' + bytes.toString('base64') }
     }
 
-    this.revision(body, manifest)
+    this.revision(body, manifest, entry.path)
     if (op === 'visual-create') return { ok: true, run: await this.visual.create(visualContext, body, signal) }
     if (op === 'visual-step') return { ok: true, run: await this.visual.step(visualContext, body.runId, body, signal) }
     if (op === 'visual-adopt') {
@@ -1436,8 +1540,11 @@ export class PptWorkbench {
     try {
       const params = new URL(request.url).searchParams, kind = String(params.get('kind') ?? '')
       if (!ALL_DOWNLOAD_KINDS.has(kind)) return fail(400, '不支持此文件类型')
+      const expectedJson = params.get('jsonSha256'), expectedId = params.get('deckId')
       const { entry, manifest, files, engine } = await this.project(params.get('id'))
-      if (String(manifest.revision) !== params.get('revision')) return fail(409, '项目已被修改，请重新打开后下载')
+      if (String(manifest.revision) !== params.get('revision')
+        || expectedId !== null && manifest.deckId !== expectedId
+        || expectedJson !== null && digest(ordinaryFile(entry.path)) !== expectedJson) return fail(409, '项目已被修改，请重新打开后下载')
       request.signal.throwIfAborted()
       const stem = basename(entry.path, '.json')
       let name: string, bytes: Uint8Array
@@ -1493,7 +1600,10 @@ export class PptWorkbench {
         bytes = zipSync(entries, { level: 0 }); name = stem + (kind === 'share' ? '-share.zip' : '-delivery.zip')
       }
       request.signal.throwIfAborted()
-      if ((await this.project(entry.id)).manifest.revision !== manifest.revision) return fail(409, '项目已被修改，请重新打开后下载')
+      const latest = await this.project(entry.id)
+      if (latest.manifest.revision !== manifest.revision
+        || (entry.deckId || expectedId !== null) && latest.manifest.deckId !== manifest.deckId
+        || expectedJson !== null && digest(ordinaryFile(entry.path)) !== expectedJson) return fail(409, '项目已被修改，请重新打开后下载')
       const fallbackExt = kind === 'subtitles' ? (params.get('format') === 'vtt' ? 'vtt' : 'srt') : (DOWNLOAD_EXT[kind] ?? kind)
       return new Response(new Uint8Array(bytes), { headers: {
         'content-type': DOWNLOAD_MIME[kind] ?? 'application/json; charset=utf-8', 'cache-control': 'no-store', 'x-content-type-options': 'nosniff',
@@ -1501,7 +1611,8 @@ export class PptWorkbench {
       } })
     } catch (error) {
       if (error instanceof MissingProjectFile) return fail(404, error.message, 'project_missing')
-      return fail(400, error instanceof Error ? error.message : String(error))
+      const message = error instanceof Error ? error.message : String(error)
+      return fail(/已被修改/.test(message) ? 409 : 400, message)
     }
   }
 

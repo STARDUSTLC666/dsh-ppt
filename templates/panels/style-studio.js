@@ -466,34 +466,37 @@ function StyleStudioPanel({ project, busy, blocked, onApplyTheme, onApplyBrand, 
   const [absorbing, setAbsorbing] = React.useState(false), [absorbed, setAbsorbed] = React.useState(null), [absorbedName, setAbsorbedName] = React.useState('');
   const [extractMasterOpt, setExtractMasterOpt] = React.useState(false), [masterModeOpt, setMasterModeOpt] = React.useState('native-master');
   const [savingKit, setSavingKit] = React.useState(false), [savedVault, setSavedVault] = React.useState(() => readSavedBrands());
+  const upload = React.useRef(null), panel = React.useRef(null);
   const activeTm = savedBrand.templateMaster && typeof savedBrand.templateMaster === 'object' ? savedBrand.templateMaster : null;
 
   React.useEffect(() => {
     const next = project?.brand || {};
+    const controller = panel.current = new AbortController();
     setBrandDraft(brandDraftFrom(next, next.logo || (next.logoAssetId && project?.assets?.[next.logoAssetId]?.data) || ''));
+    return () => { upload.current?.cancel(); controller.abort(); };
   }, [project?.id, project?.revision]);
 
   const disabled = busy || blocked || absorbing || savingKit;
 
   function readUpload(file, { valid, badMsg, readErr, clearErr, onStart, onLoad, onFail }) {
-    if (!file) return;
+    if (!file || disabled) return;
+    upload.current ??= createImageLoader();
+    upload.current.cancel();
     if (!valid(file)) { onError(badMsg); return; }
     if (clearErr) onError('');
     onStart?.();
-    const reader = new FileReader();
-    reader.onload = () => onLoad(String(reader.result || ''), file);
-    reader.onerror = () => { onFail?.(); onError(readErr); };
-    reader.readAsDataURL(file);
+    upload.current.read(file, data => onLoad(data, file), () => { onFail?.(); onError(readErr); });
   }
 
   async function saveActiveBrandKit() {
     if (savingKit || busy || blocked) return;
     setSavingKit(true); onError('');
+    const { signal } = panel.current;
     try {
-      const res = await action({ operation: 'save-brand-kit', id: project.id, expectedRevision: project.revision, name: savedBrand.name || project.title || L('企业品牌宪章', 'Corporate Brand Kit') });
-      if (res?.ok) onMessage(res.hasTemplateMaster ? L('已保存为工作区企业品牌宪章锁（含 4 角色企业母版），后续新建文稿可自动沿用。', 'Saved workspace Corporate Brand Kit (with 4-role template master) for future decks.') : L('已保存为工作区企业品牌宪章锁（.dsh-ppt/brand-kit.json）。', 'Saved workspace Corporate Brand Kit (.dsh-ppt/brand-kit.json).'));
-    } catch (err) { onError(err.message || L('保存企业品牌宪章失败。', 'Could not save corporate brand kit.')); }
-    finally { setSavingKit(false); }
+      const res = await action({ operation: 'save-brand-kit', id: project.id, expectedRevision: project.revision, name: savedBrand.name || project.title || L('企业品牌宪章', 'Corporate Brand Kit') }, signal);
+      if (!signal.aborted && res?.ok) onMessage(res.hasTemplateMaster ? L('已保存为工作区企业品牌宪章锁（含 4 角色企业母版），后续新建文稿可自动沿用。', 'Saved workspace Corporate Brand Kit (with 4-role template master) for future decks.') : L('已保存为工作区企业品牌宪章锁（.dsh-ppt/brand-kit.json）。', 'Saved workspace Corporate Brand Kit (.dsh-ppt/brand-kit.json).'));
+    } catch (err) { if (!signal.aborted) onError(err.message || L('保存企业品牌宪章失败。', 'Could not save corporate brand kit.')); }
+    finally { if (!signal.aborted) setSavingKit(false); }
   }
 
   function renderMasterRoleStrip(tm) {
@@ -542,19 +545,21 @@ function StyleStudioPanel({ project, busy, blocked, onApplyTheme, onApplyBrand, 
     readErr: L('无法读取该 PPTX 文件，请重试。', 'Could not read the PPTX file. Try again.'),
     clearErr: true, onStart: () => setAbsorbing(true), onFail: () => setAbsorbing(false),
     onLoad: async (data, f) => {
+      const { signal } = panel.current;
       try {
         const cleanSlug = f.name.replace(/\.pptx$/i, '').toLowerCase().replace(/[^a-z0-9\u4e00-\u9fff]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 48) || 'absorbed-deck';
         const response = await action({
           operation: 'absorb-upload', id: project.id, expectedRevision: project.revision, data, extractLogo: true, extractMaster: extractMasterOpt,
           ...(extractMasterOpt ? { templateMasterMode: masterModeOpt, sourceFile: f.name } : {}),
           saveExemplarAs: cleanSlug, exemplarName: f.name.replace(/\.pptx$/i, ''),
-        });
+        }, signal);
+        if (signal.aborted) return;
         setAbsorbed(response.absorbed); setAbsorbedName(f.name);
         onMessage(extractMasterOpt && response.absorbed?.templateMaster
           ? L('已提取企业固定模板母版（4 角色 + 原生 slideMaster + 安全留白区），点击下方“套用企业模板母版”即可生效。', 'Extracted 4-role Corporate Template Master (native slideMaster + safeInsets). Click Apply Corporate Template Master below.')
           : L('已解析参考 PPTX 配色、字体与对比度净化方案，并同步沉淀为可复用标杆范本（' + cleanSlug + '）。', 'Extracted palette, fonts & contrast-sanitized recipe, and saved as reusable Exemplar (' + cleanSlug + ').'));
-      } catch (err) { onError(err.message || L('解析参考 PPTX 失败。', 'Could not extract style from this PPTX.')); }
-      finally { setAbsorbing(false); }
+      } catch (err) { if (!signal.aborted) onError(err.message || L('解析参考 PPTX 失败。', 'Could not extract style from this PPTX.')); }
+      finally { if (!signal.aborted) setAbsorbing(false); }
     },
   });
 
@@ -568,12 +573,7 @@ function StyleStudioPanel({ project, busy, blocked, onApplyTheme, onApplyBrand, 
     });
   };
 
-  const handleSyncFile = file => onSyncPptx && readUpload(file, {
-    valid: f => /\.pptx$/i.test(f.name) && f.size <= 24 * 1024 * 1024,
-    badMsg: L('请选择 24 MiB 以内的 .pptx 修改稿。', 'Choose an edited .pptx file up to 24 MiB.'),
-    readErr: L('无法读取该 PPTX 文件，请重试。', 'Could not read the PPTX file. Try again.'),
-    clearErr: true, onLoad: (data, f) => onSyncPptx({ data, fileName: f.name }),
-  });
+  const handleSyncFile = file => onSyncPptx?.(file);
 
   function submitBrand() {
     const payload = { name: brandDraft.name.trim(), footer: brandDraft.footer.trim(), watermark: brandDraft.watermark.trim() };

@@ -1,5 +1,15 @@
 # 更新记录
 
+## 1.3.4 (2026-12-26)
+
+- 修复快速切页和连续保存时，旧请求覆盖当前页面或丢失输入的问题。发生冲突时保留本页修改，并修正另存副本的快捷键。
+- 保存、下载、移出列表和删除前核对工程版本。打开确认框后，其他页面修改过的工程需要重新确认。修复旧讲义误下载和缺失成品后无法恢复工程的问题。
+- 改进 Excel 时间、日期、前导零和长编号的处理，跳过隐藏工作表。讲义、Word 和提词台保留更多原始内容与零值指标。
+- Linux 下的 PPTX 数学公式优先使用 Liberation Serif，避免在没有 Georgia 的设备上出现缺少字体的提示。
+- 修复提词台重复翻页、放映状态意外退出和字幕截断。加强渲染页数、图片和导出记录的一致性检查。已有离线网页需从工程重新导出才能获得放映修复。
+- Preserve unsaved changes across conflicts, reject stale project actions and improve recovery when exported files are missing.
+- Improve spreadsheet and document fidelity, offline presenter controls, caption timing and rendered page checks. Re-export existing HTML to use the updated presenter.
+
 ## 1.3.3 (2026-12-26)
 
 - 修复通过 HTTPS 访问 DSH 时，演示文稿工作台加载项目列表或下载文件可能返回 403 的问题。反向代理需保留浏览器访问的主机名和端口。[#16](https://github.com/STARDUSTLC666/dsh-ppt/pull/16)

@@ -3,7 +3,7 @@
  */
 import { buildZip } from './deck-utils.mjs'
 import { escapeXml, stripInlineMarkdown } from './deck-chrome.mjs'
-import { computePaceBudget } from './deck-delivery.mjs'
+import { computePaceBudget, itemMeasures } from './deck-delivery.mjs'
 import { renderEvidenceHandoutSection } from './deck-evidence.mjs'
 
 const XML_DECL = '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
@@ -23,6 +23,9 @@ const parseStrictNum = (v) => {
   if (typeof v !== 'string') return null
   const s = v.trim()
   if (!/^[+-]?(?:\d+\.?\d*|\.\d+)$/.test(s)) return null
+  // Excel coerces identifiers and rounds numbers beyond 15 significant digits.
+  // Preserve those strings verbatim while keeping ordinary measures numeric.
+  if (/^[+-]?0\d/.test(s) || /^\+\d{7,}$/.test(s) || s.replace(/^[+-]/, '').replace('.', '').replace(/^0+/, '').length > 15) return null
   const n = Number(s)
   return Number.isFinite(n) ? n : null
 }
@@ -69,9 +72,11 @@ export function renderDeckWorkbookXlsx(manifest) {
       const header = isG
         ? (en ? ['Metric', 'Actual', 'Target', 'Max', 'Unit', 'Delta'] : ['指标名称', '当前值', '目标值', '上限', '单位', '变动'])
         : (en ? ['Tag', 'Title', 'Value', 'Unit', 'Delta', 'Detail'] : ['标签', '名称', '数值', '单位', '变动', '说明'])
-      const dataRows = s.items.map((it) => isG
-        ? [cleanText(it.title || it.tag), it.value ?? it.actual ?? '', it.target ?? it.before ?? '', it.max ?? '', cleanText(it.unit), cleanText(it.delta)]
-        : [cleanText(it.tag), cleanText(it.title), it.value ?? '', cleanText(it.unit), cleanText(it.delta), cleanText(it.text || (Array.isArray(it.bullets) ? it.bullets.join('; ') : ''))])
+      const dataRows = s.items.map((it) => {
+        const { value, target } = itemMeasures(s.layout, it, en)
+        if (isG) return [cleanText(it.title || it.tag), value ?? '', target ?? '', it.max ?? '', cleanText(it.unit), cleanText(it.delta)]
+        return [cleanText(it.tag), cleanText(it.title), value ?? '', cleanText(it.unit), cleanText(it.delta), cleanText(it.text || (Array.isArray(it.bullets) ? it.bullets.join('; ') : ''))]
+      })
       sheets.push({ name: sanitizeSheetName(prefix, used), rows: [header, ...dataRows] })
     }
   })
@@ -94,7 +99,7 @@ export function renderDeckWorkbookXlsx(manifest) {
   const wbRels = XML_DECL + '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">' +
     sheets.map((_, i) => `<Relationship Id="rId${i + 1}" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet${i + 1}.xml"/>`).join('') +
     `<Relationship Id="rId${sheets.length + 1}" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/styles" Target="styles.xml"/></Relationships>`
-  const stylesXml = XML_DECL + '<styleSheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><fonts count="2"><font><sz val="11"/><name val="Calibri"/></font><font><b/><sz val="11"/><color rgb="FF0F172A"/><name val="Calibri"/></font></fonts><fills count="3"><fill><patternFill patternType="none"/></fill><fill><patternFill patternType="gray125"/></fill><fill><patternFill patternType="solid"><fgColor rgb="FFE2E8F0"/></patternFill></fill></fills><borders count="1"><border><left/><right/><top/><bottom/><diagonal/></border></borders><cellStyleXfs count="1"><xf numFmtId="0" fontId="0" fillId="0" borderId="0"/></cellStyleXfs><cellXfs count="2"><xf numFmtId="0" fontId="0" fillId="0" borderId="0" xfId="0"/><xf numFmtId="0" fontId="1" fillId="2" borderId="0" xfId="0" applyFont="1" applyFill="1"/></cellXfs></styleSheet>'
+  const stylesXml = XML_DECL + '<styleSheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><fonts count="2"><font><sz val="11"/><name val="Calibri"/></font><font><b/><sz val="11"/><color rgb="FF0F172A"/><name val="Calibri"/></font></fonts><fills count="3"><fill><patternFill patternType="none"/></fill><fill><patternFill patternType="gray125"/></fill><fill><patternFill patternType="solid"><fgColor rgb="FFE2E8F0"/></patternFill></fill></fills><borders count="1"><border><left/><right/><top/><bottom/><diagonal/></border></borders><cellStyleXfs count="1"><xf numFmtId="0" fontId="0" fillId="0" borderId="0"/></cellStyleXfs><cellXfs count="2"><xf numFmtId="0" fontId="0" fillId="0" borderId="0" xfId="0"/><xf numFmtId="0" fontId="1" fillId="2" borderId="0" xfId="0" applyFont="1" applyFill="1"/></cellXfs><cellStyles count="1"><cellStyle name="Normal" xfId="0" builtinId="0"/></cellStyles></styleSheet>'
 
   return buildZip([
     { name: '[Content_Types].xml', data: ct }, { name: '_rels/.rels', data: rootRels },
@@ -147,12 +152,16 @@ export function renderDeckReportDocx(manifest, language) {
       if (['kpi', 'gauge', 'treemap', 'pricing', 'sankey'].includes(s.layout)) {
         blocks.push(docxTable([
           en ? ['Tag', 'Item', 'Value', 'Delta / Note'] : ['标签', '核心项', '关键数值', '变化 / 说明'],
-          ...s.items.map((it) => [cleanText(it.tag), cleanText(it.title), cleanText(`${it.value ?? ''}${it.unit ?? ''}`), cleanText([it.delta, it.text, ...(Array.isArray(it.bullets) ? it.bullets : [])].filter(Boolean).join('；'))]),
+          ...s.items.map((it) => {
+            const { valueText, targetText } = itemMeasures(s.layout, it, en)
+            const detail = [targetText, it.delta, it.text, ...(Array.isArray(it.bullets) ? it.bullets : [])].filter(Boolean).join(en ? '; ' : '；')
+            return [cleanText(it.tag), cleanText(it.title), cleanText(valueText), cleanText(detail)]
+          }),
         ]))
       } else {
         for (const it of s.items) {
           const head = [cleanText(it.tag), cleanText(it.title)].filter(Boolean).join(' · ')
-          const body = [cleanText(it.value), cleanText(it.delta), cleanText(it.text), ...(Array.isArray(it.bullets) ? it.bullets.map(cleanText) : [])].filter(Boolean).join(' — ')
+          const body = [cleanText(`${it.value ?? ''}${it.unit ?? ''}`), cleanText(it.delta), cleanText(it.text), ...(Array.isArray(it.bullets) ? it.bullets.map(b => cleanText(b)) : [])].filter(Boolean).join(' — ')
           const line = [head, body].filter(Boolean).join('：')
           if (line) blocks.push(docxPara(`• ${line}`, 'ListParagraph'))
         }
@@ -176,7 +185,7 @@ export function renderDeckReportDocx(manifest, language) {
     blocks.push(docxPara(en ? 'Verified Evidence Ledger & Sources' : '事实核验与证据溯源清单', 'Heading1'))
     blocks.push(docxTable([
       en ? ['ID', 'Origin', 'Verified Claim', 'Primary Source & Date', 'Status'] : ['编号', '来源类别', '核验事实', '一手出处与年份', '状态'],
-      ...manifest.evidence.map((e) => [cleanText(e.id), cleanText(e.origin === 'local-file' ? (en ? 'Internal' : '内部资料') : (e.tier ? `T${e.tier}` : (en ? 'External' : '权威外源'))), cleanText(e.claim), cleanText(`${e.source}${e.date ? ` (${e.date})` : ''}`), cleanText(e.confidence || 'verified')]),
+      ...manifest.evidence.map((e) => [cleanText(e.id), cleanText(e.origin === 'local-file' ? (en ? 'Internal' : '内部资料') : (e.tier ? `T${e.tier}` : (en ? 'External' : '权威外源'))), cleanText(e.claim), cleanText(`${e.source}${e.date ? ` (${e.date})` : ''}`), cleanText(e.confidence || 'unverified')]),
     ]))
   }
 
@@ -211,8 +220,14 @@ export function renderDeckMemoMarkdown(manifest, language) {
     const para = []
     if (s.subtitle) para.push(cleanText(s.subtitle))
     if (s.text) para.push(cleanText(s.text))
-    if (s.bullets?.length) para.push(s.bullets.map(cleanText).join(en ? ' ' : '；'))
-    if (s.items?.length) para.push(s.items.map((it) => `${cleanText(it.title || it.tag)}${it.value !== undefined && it.value !== '' ? `（${cleanText(it.value)}${cleanText(it.unit)}${it.delta ? '，' + cleanText(it.delta) : ''}）` : ''}${it.text ? '：' + cleanText(it.text) : ''}`).join(en ? '; ' : '；'))
+    if (s.bullets?.length) para.push(s.bullets.map(b => cleanText(b)).join(en ? ' ' : '；'))
+    if (s.items?.length) para.push(s.items.map((it) => {
+      const { valueText, targetText } = itemMeasures(s.layout, it, en)
+      const measures = [valueText, targetText, it.delta].map(v => cleanText(v)).filter(Boolean).join(en ? ', ' : '，')
+      const body = [it.text, ...(Array.isArray(it.bullets) ? it.bullets : [])].map(v => cleanText(v)).filter(Boolean).join(en ? ' · ' : '、')
+      const head = cleanText(it.title || it.tag) + (measures ? (en ? ` (${measures})` : `（${measures}）`) : '')
+      return [head, body].filter(Boolean).join(en ? ': ' : '：')
+    }).filter(Boolean).join(en ? '; ' : '；'))
     if (para.length) lines.push('', para.join(en ? ' ' : '。') + (en ? '' : '。'))
     if (s.takeaway) lines.push('', `**${en ? 'Implication' : '决策含义'}**：${cleanText(s.takeaway)}`)
     if (s.source) lines.push(`_${en ? 'Source' : '依据'}：${cleanText(s.source)}_`)
@@ -230,10 +245,10 @@ export function renderQaPrepMarkdown(manifest, language, precomputedPace = null)
   const kpiClaims = []
   slides.forEach((s, idx) => {
     if (s.layout === 'kpi' && Array.isArray(s.items)) {
-      s.items.slice(0, 4).forEach((it) => { if (it.value) kpiClaims.push({ slide: idx + 1, label: cleanText(it.title || it.tag), value: `${cleanText(it.value)}${cleanText(it.unit)}`, delta: cleanText(it.delta), source: cleanText(s.source) }) })
+      s.items.slice(0, 4).forEach((it) => { if (it.value != null && it.value !== '') kpiClaims.push({ slide: idx + 1, label: cleanText(it.title || it.tag), value: `${cleanText(it.value)}${cleanText(it.unit)}`, delta: cleanText(it.delta), source: cleanText(s.source) }) })
     }
   })
-  const risky = ledger.filter((e) => ['conflicting', 'estimated', 'unverified'].includes(e.confidence) || e.claimType === 'forecast' || e.tier === 3)
+  const risky = ledger.filter((e) => e.confidence !== 'verified' || e.claimType === 'forecast' || e.tier === 3)
   const lines = [
     `# ${title} — ${en ? 'Executive Q&A & Tough-Question Prep Sheet' : '会前高管质询与答辩预案（Q&A Prep）'}`, '',
     `- **${en ? 'Total Slides & Pace' : '页数与演讲配速'}**：${slides.length} ${en ? 'slides' : '页'} · ${en ? 'Est.' : '预计'} ${pace.estimatedMinutes} ${en ? 'min' : '分钟'}`,
@@ -246,7 +261,7 @@ export function renderQaPrepMarkdown(manifest, language, precomputedPace = null)
       const reason = e.confidence === 'conflicting' ? (en ? 'Conflicting agency estimates' : '不同权威机构口径存在分歧')
         : e.claimType === 'forecast' ? (en ? 'Forward-looking forecast assumption' : '属于前瞻预测值而非历史实绩')
         : e.tier === 3 ? (en ? 'Tier 3 / secondary relay source' : '属于三级/媒体转引信源')
-        : (en ? `Status: ${e.confidence}` : `核验状态：${e.confidence}`)
+        : (en ? `Status: ${e.confidence || 'unverified'}` : `核验状态：${e.confidence || '待核验'}`)
       const scope = [e.date, e.scope].filter(Boolean).join(' · ')
       lines.push(
         `### Q${i + 1} [${e.id}] · ${reason}`,
@@ -255,6 +270,9 @@ export function renderQaPrepMarkdown(manifest, language, precomputedPace = null)
         '',
       )
     })
+  } else if (!ledger.length) {
+    lines.push(en ? '- No evidence is indexed. Confirm the sources and scope of the claims before presenting.'
+      : '- 尚未登记证据条目，请在演讲前核对各项结论的来源与口径。', '')
   } else {
     lines.push(en ? '- All indexed evidence items are verified (internal files or Tier 1/2 sources). Keep raw dates and scopes handy in speaker notes (`P` Presenter Console).'
       : '- 当前证据账本条目均已标为已核验（含内部原始文件或 T1/T2 权威外源）；答辩时可直接打开 HTML 按 `P` 键在提词台备查每页原文链接与年份口径。', '')

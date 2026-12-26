@@ -64,7 +64,30 @@ function readOfficeInput(options = {}) {
 // .xlsx Workbook Parser
 // ---------------------------------------------------------------------------
 
-const BUILTIN_DATE_FMT_IDS = new Set([14, 15, 16, 17, 18, 19, 20, 21, 22, 45, 46, 47])
+const EXCEL_TEMPORAL_FORMATS = new Map([
+  [14, 'date'], [15, 'date'], [16, 'date'], [17, 'date'],
+  [18, 'time'], [19, 'time'], [20, 'time'], [21, 'time'], [22, 'datetime'],
+  [45, 'time'], [46, 'duration'], [47, 'time'],
+])
+
+// SpreadsheetML allows namespace aliases and whitespace around '='. Decode
+// attribute values only after tokenizing so quoted names cannot act as flags.
+function xlsxAttrs(raw) {
+  const attrs = Object.create(null)
+  for (const m of raw.matchAll(/(?:^|\s)(?:[\w.-]+:)?([\w.-]+)\s*=\s*(?:"([^"]*)"|'([^']*)')/g)) {
+    attrs[m[1]] = decodeXml(m[2] ?? m[3])
+  }
+  return attrs
+}
+
+function worksheetTargets(xml) {
+  const targets = new Map()
+  for (const m of xml.replace(/<!--[\s\S]*?-->/g, '').matchAll(/<(?:[\w.-]+:)?Relationship\b([^>]*)>/g)) {
+    const { Id, Target, TargetMode } = xlsxAttrs(m[1])
+    if (Id && Target && !/^external$/i.test(TargetMode?.trim())) targets.set(Id, Target)
+  }
+  return targets
+}
 
 function colRefToIndex(ref) {
   const letters = /^([A-Za-z]+)/.exec(String(ref ?? ''))?.[1]
@@ -74,60 +97,80 @@ function colRefToIndex(ref) {
   return idx - 1
 }
 
+function spreadsheetText(xml) {
+  let text = ''
+  const runs = xml.replace(/<((?:[\w.-]+:)?rPh)\b[^>]*?(?:\/>|>[\s\S]*?<\/\1>)/g, '')
+  for (const t of runs.matchAll(/<((?:[\w.-]+:)?t)\b[^>]*?(?:\/>|>([\s\S]*?)<\/\1>)/g)) {
+    if (t[2]) text += decodeXml(t[2])
+  }
+  return text
+}
+
 function parseSharedStrings(xml) {
   if (!xml) return []
   const out = []
-  for (const si of xml.matchAll(/<((?:[A-Za-z_][\w.-]*:)?si)\b[^>]*>([\s\S]*?)<\/\1>/g)) {
-    const inner = si[2].replace(/<((?:[A-Za-z_][\w.-]*:)?rPh)\b[^>]*>[\s\S]*?<\/\1>/g, '')
-    let text = ''
-    for (const t of inner.matchAll(/<((?:[A-Za-z_][\w.-]*:)?t)\b[^>]*>([\s\S]*?)<\/\1>/g)) text += decodeXml(t[2])
-    out.push(text)
+  for (const si of xml.matchAll(/<((?:[A-Za-z_][\w.-]*:)?si)\b[^>]*?(?:\/>|>([\s\S]*?)<\/\1>)/g)) {
+    out.push(spreadsheetText(si[2] ?? ''))
   }
   return out
 }
 
-function parseDateStyleSet(stylesXml) {
-  const dateStyles = new Set()
+function parseDateStyles(stylesXml) {
+  const dateStyles = new Map()
   if (!stylesXml) return dateStyles
-  const customDateFmts = new Set()
-  for (const m of stylesXml.matchAll(/<(?:[A-Za-z_][\w.-]*:)?numFmt\b([^>]*)\/?>/g)) {
-    const id = Number(/\bnumFmtId=["'](\d+)["']/.exec(m[1])?.[1])
-    const stripped = decodeXml(/\bformatCode=["']([^"']*)["']/.exec(m[1])?.[1] || '').replace(/"[^"]*"/g, '').replace(/\[[^\]]*\]/g, '')
-    if (Number.isFinite(id) && stripped && !(/[%#0?]/.test(stripped) && !/[ymd]/i.test(stripped)) && /[ymd]/i.test(stripped)) customDateFmts.add(id)
+  const formats = new Map(EXCEL_TEMPORAL_FORMATS)
+  for (const m of stylesXml.matchAll(/<(?:[\w.-]+:)?numFmt\b((?:"[^"]*"|'[^']*'|[^"'<>])*)>/g)) {
+    const { numFmtId, formatCode = '' } = xlsxAttrs(m[1])
+    if (!/^\d+$/.test(numFmtId)) continue
+    const mask = formatCode.replace(/"[^"]*"|[\\_*]./g, '').split(';')[0]
+    const plain = mask.replace(/\[[^\]]*\]/g, '')
+    const time = /[hs]/i.test(plain), date = /[yd]/i.test(plain) || (!time && /m/i.test(plain))
+    if (/\[(?:h+|m+|s+)\]/i.test(mask)) formats.set(Number(numFmtId), 'duration')
+    else if (date || time) formats.set(Number(numFmtId), date ? (time ? 'datetime' : 'date') : 'time')
   }
-  const cellXfs = /<((?:[A-Za-z_][\w.-]*:)?cellXfs)\b[^>]*>([\s\S]*?)<\/\1>/.exec(stylesXml)?.[2] || ''
+  const cellXfs = /<((?:[\w.-]+:)?cellXfs)\b[^>]*>([\s\S]*?)<\/\1>/.exec(stylesXml)?.[2] || ''
   let xfIdx = 0
-  for (const m of cellXfs.matchAll(/<((?:[A-Za-z_][\w.-]*:)?xf)\b([^>]*)(?:\/>|>[\s\S]*?<\/\1>)/g)) {
-    const numFmtId = Number(/\bnumFmtId=["'](\d+)["']/.exec(m[2])?.[1])
-    if (/\bapplyNumberFormat=["']([^"']+)["']/.exec(m[2])?.[1] !== '0' && (BUILTIN_DATE_FMT_IDS.has(numFmtId) || customDateFmts.has(numFmtId))) dateStyles.add(xfIdx)
+  // Only the opening tag matters. A self-closing xf must not consume the next style.
+  for (const m of cellXfs.matchAll(/<(?:[\w.-]+:)?xf\b([^>]*)>/g)) {
+    const { numFmtId, applyNumberFormat } = xlsxAttrs(m[1])
+    const kind = formats.get(Number(numFmtId))
+    if (kind && !/^(?:0|false)$/i.test(applyNumberFormat)) dateStyles.set(xfIdx, kind)
     xfIdx += 1
   }
   return dateStyles
 }
 
-function excelSerialToIsoDate(serial) {
-  if (!Number.isFinite(serial) || serial < 1 || serial > 2958465) return null
-  const d = new Date(Date.UTC(1899, 11, 31) + (Math.floor(serial) > 59 ? Math.floor(serial) - 1 : Math.floor(serial)) * 86400000)
-  return Number.isNaN(d.getTime()) ? null : `${d.getUTCFullYear()}-${String(d.getUTCMonth() + 1).padStart(2, '0')}-${String(d.getUTCDate()).padStart(2, '0')}`
+function excelTemporalValue(serial, kind, date1904) {
+  if (!Number.isFinite(serial) || serial < 0 || serial >= 2958466) return null
+  const ms = Math.round(serial * 86400000)
+  const hours = Math.floor(ms / 3600000)
+  const pad = n => String(n).padStart(2, '0')
+  const clock = [kind === 'duration' ? hours : hours % 24, Math.floor(ms / 60000) % 60, Math.floor(ms / 1000) % 60].map(pad).join(':')
+    + (ms % 1000 ? '.' + String(ms % 1000).padStart(3, '0') : '')
+  if (kind === 'time' || kind === 'duration') return clock
+  const days = (kind === 'datetime' ? Math.floor(ms / 86400000) : Math.floor(serial)) + (date1904 ? 1462 : 0)
+  if (days < 1 || days > 2958465) return null
+  // Excel includes a fictitious leap day. Do not merge it with February 28.
+  const date = days === 60 ? '1900-02-29'
+    : new Date(Date.UTC(1899, 11, 31) + (days > 60 ? days - 1 : days) * 86400000).toISOString().slice(0, 10)
+  return kind === 'datetime' ? date + ' ' + clock : date
 }
 
-function parseWorksheetRows(sheetXml, sharedStrings, dateStyles) {
+function parseWorksheetRows(sheetXml, sharedStrings, dateStyles, date1904) {
   const rowList = []
   let maxCols = 0
   for (const rm of sheetXml.matchAll(/<((?:[A-Za-z_][\w.-]*:)?row)\b[^>]*>([\s\S]*?)<\/\1>/g)) {
     const cells = []
     let seqCol = 0
     for (const cm of rm[2].matchAll(/<((?:[A-Za-z_][\w.-]*:)?c)\b([^>]*?)(?:\/>|>([\s\S]*?)<\/\1>)/g)) {
-      const attrs = cm[2], body = cm[3] || ''
-      const colIdx = colRefToIndex(/\br=["']([^"']+)["']/.exec(attrs)?.[1])
+      const attrs = xlsxAttrs(cm[2]), body = cm[3] || ''
+      const colIdx = colRefToIndex(attrs.r)
       const targetCol = colIdx >= 0 ? colIdx : seqCol
       seqCol = targetCol + 1
-      const type = /\bt=["']([^"']+)["']/.exec(attrs)?.[1] || 'n'
-      const styleIdx = Number(/\bs=["'](\d+)["']/.exec(attrs)?.[1] ?? -1)
+      const type = attrs.t || 'n', kind = dateStyles.get(Number(attrs.s ?? 0))
       let value = ''
       if (type === 'inlineStr') {
-        const isBlk = /<((?:[A-Za-z_][\w.-]*:)?is)\b[^>]*>([\s\S]*?)<\/\1>/.exec(body)?.[2] || body
-        for (const tm of isBlk.matchAll(/<((?:[A-Za-z_][\w.-]*:)?t)\b[^>]*>([\s\S]*?)<\/\1>/g)) value += decodeXml(tm[2])
+        value = spreadsheetText(body)
       } else {
         const vRaw = /<((?:[A-Za-z_][\w.-]*:)?v)\b[^>]*>([\s\S]*?)<\/\1>/.exec(body)?.[2]
         if (vRaw !== undefined) {
@@ -135,9 +178,13 @@ function parseWorksheetRows(sheetXml, sharedStrings, dateStyles) {
           if (type === 's') { const idx = Number.parseInt(dec, 10); value = Number.isInteger(idx) ? (sharedStrings[idx] ?? '') : '' }
           else if (type === 'b') value = dec === '1' || dec.toLowerCase() === 'true' ? 'TRUE' : 'FALSE'
           else if (type === 'str' || type === 'e') value = dec
-          else { const num = Number(dec); value = Number.isFinite(num) && dateStyles.has(styleIdx) ? (excelSerialToIsoDate(num) || dec) : dec }
+          else value = type === 'n' && dec && kind ? (excelTemporalValue(Number(dec), kind, date1904) ?? dec) : dec
         }
       }
+      // Preserve interior gaps, but do not pad every row to a formatting-only
+      // cell at the far end of a worksheet. XFD is the last Excel column.
+      if (targetCol >= 16384) fail('Excel 单元格列号超出 XFD', 'Excel column exceeds XFD')
+      if (!value && targetCol >= cells.length) continue
       while (cells.length <= targetCol) cells.push('')
       cells[targetCol] = cleanLine(value)
     }
@@ -148,21 +195,24 @@ function parseWorksheetRows(sheetXml, sharedStrings, dateStyles) {
 
 function parseXlsxArchive(bytes) {
   const zip = openZipArchive(bytes, { maxEntryBytes: MAX_ENTRY_BYTES })
-  const workbookXml = zip.readText('xl/workbook.xml')
-  const relsMap = parseRelationshipsMap(zip.readText('xl/_rels/workbook.xml.rels'))
+  const workbookXml = zip.readText('xl/workbook.xml').replace(/<!--[\s\S]*?-->/g, '')
+  const targets = worksheetTargets(zip.readText('xl/_rels/workbook.xml.rels'))
   const sharedStrings = parseSharedStrings(zip.readText('xl/sharedStrings.xml'))
-  const dateStyles = parseDateStyleSet(zip.readText('xl/styles.xml'))
+  const dateStyles = parseDateStyles(zip.readText('xl/styles.xml'))
 
+  const date1904 = /<(?:[\w.-]+:)?workbookPr\b[^>]*\bdate1904\s*=\s*["'](?:1|true)["']/i.test(workbookXml)
   const sheetSpecs = []
-  for (const m of workbookXml.matchAll(/<(?:[A-Za-z_][\w.-]*:)?sheet\b([^>]*)\/?>/g)) {
-    const attrs = m[1], state = /\bstate=["']([^"']+)["']/.exec(attrs)?.[1] || ''
-    if (state === 'hidden' || state === 'veryHidden') continue
-    const rid = /\b(?:r:)?id=["']([^"']+)["']/.exec(attrs)?.[1] || ''
-    const target = relsMap.get(rid)?.target
+  let hasSheetList = false
+  for (const m of workbookXml.matchAll(/<(?:[\w.-]+:)?sheet\b((?:"[^"]*"|'[^']*'|[^"'<>])*)>/g)) {
+    hasSheetList = true
+    const { state, id, name } = xlsxAttrs(m[1])
+    if (/^(?:hidden|veryHidden)$/i.test(state?.trim())) continue
+    const target = targets.get(id)
     const partPath = target ? resolveZipTarget('xl/workbook.xml', target) : ''
-    if (partPath && zip.has(partPath)) sheetSpecs.push({ name: decodeXml(/\bname=["']([^"']+)["']/.exec(attrs)?.[1] || '') || `Sheet ${sheetSpecs.length + 1}`, path: partPath })
+    if (partPath && zip.has(partPath)) sheetSpecs.push({ name: name || `Sheet ${sheetSpecs.length + 1}`, path: partPath })
   }
-  if (sheetSpecs.length === 0) {
+  // A workbook with only hidden sheets must not re-import them as visible tables.
+  if (!hasSheetList) {
     zip.list('xl/worksheets/sheet').filter((p) => /\.xml$/i.test(p)).sort((a, b) => a.localeCompare(b, undefined, { numeric: true }))
       .forEach((p, i) => sheetSpecs.push({ name: `Sheet ${i + 1}`, path: p }))
   }
@@ -170,7 +220,7 @@ function parseXlsxArchive(bytes) {
 
   const sheets = []
   for (const spec of sheetSpecs) {
-    let rows = parseWorksheetRows(zip.readText(spec.path), sharedStrings, dateStyles), bannerTitle = ''
+    let rows = parseWorksheetRows(zip.readText(spec.path), sharedStrings, dateStyles, date1904), bannerTitle = ''
     if (rows.length >= 3 && rows[0].filter(Boolean).length === 1 && rows[1].filter(Boolean).length >= 2) {
       bannerTitle = rows[0].find(Boolean); rows = rows.slice(1)
     }

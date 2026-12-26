@@ -878,10 +878,13 @@ ${slides}
     document.body.classList.add('presenting'); document.activeElement?.blur?.(); setTimeout(() => { try { URL.revokeObjectURL(url); } catch (_) {} }, 5000);
   }
   const setBlank = c => { document.body.classList.remove('blank-black', 'blank-white'); if (c === 'black' || c === 'white') document.body.classList.add('blank-' + c); sendState(); };
-  function closePresenter() { if (presenterOpen()) { try { presenterWin.postMessage({ __dshPpt: 'close' }, '*'); presenterWin.close(); } catch (_) {} } document.body.classList.remove('presenting'); presenterInitSent = false; if (document.fullscreenElement) { try { document.exitFullscreen?.(); } catch (_) {} } setBlank(null); }
-  setInterval(() => { if (!presenterOpen() && document.body.classList.contains('presenting')) { document.body.classList.remove('presenting'); if (document.fullscreenElement) { try { document.exitFullscreen?.(); } catch (_) {} } setBlank(null); } }, 800);
+  function closePresenter() { syncDelivery.closeConsole?.(); if (presenterOpen()) { try { presenterWin.postMessage({ __dshPpt: 'close' }, '*'); presenterWin.close(); } catch (_) {} } document.body.classList.remove('presenting'); presenterInitSent = false; if (document.fullscreenElement) { try { document.exitFullscreen?.(); } catch (_) {} } setBlank(null); }
+  // The presentation console and legacy presenter use separate window handles.
+  setInterval(() => {
+    if (document.body.classList.contains('presenting') && !presenterOpen() && !syncDelivery.consoleOpen?.()) closePresenter();
+  }, 800);
   window.addEventListener('message', e => {
-    if (e.source !== presenterWin) return;
+    if (!presenterWin || e.source !== presenterWin) return;
     const d = e.data || {}; if (d.__dshPpt === 'cmd' && (d.kind === 'end' || d.kind === 'closed')) { closePresenter(); return; }
     if (!presenterOpen()) return;
     if (d.__dshPpt === 'ready') { if (!presenterInitSent) { presenterInitSent = true; sendInit(); } sendState(); return; }
@@ -890,10 +893,11 @@ ${slides}
   });
   document.addEventListener('keydown', e => {
     const key = e.key, lower = key.toLowerCase(), t = e.target;
-    if ($('review-panel').open || e.ctrlKey || e.metaKey || e.altKey) return;
+    if ($('review-panel').open || $('dsh-jump-dialog')?.open || $('data-panel')?.open || e.ctrlKey || e.metaKey || e.altKey) return;
     if (key !== 'Escape' && t && (['INPUT', 'SELECT', 'TEXTAREA'].includes(t.tagName) || t.isContentEditable === true)) return;
     if (key === ' ' && t && (['BUTTON', 'INPUT', 'SELECT', 'TEXTAREA'].includes(t.tagName) || t.isContentEditable === true)) return;
     if (key === 'Escape') {
+      if ($('dsh-review-comments')?.hidden === false || document.body.classList.contains('draw-active')) return;
       if (!helpPanel.hidden) { helpPanel.hidden = true; return; }
       if (document.body.classList.contains('overview')) { setOverview(false); return; }
       if (notesOpen()) { setNotes(false); return; }

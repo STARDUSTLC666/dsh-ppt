@@ -509,7 +509,7 @@ export function renderCoreSlidePptx(slide, index, total, theme, langAttr, manife
       const calloutH = items.length > 0 ? 1.55 : 2.85
       shapes.push(ox.text('Callout surface', { x: 0.62, y: cursorY, w: 12.09, h: calloutH }, heroText, {
         preset: cardPreset, radiusPx: chromeCfg.cardRadiusPx, txBox: false, fill: tk.surface2, stroke: chromeCfg.cardBorderless ? '' : tk.accentPrimary, strokePt: 1.0,
-        marginsIn: { l: 0.32, r: 0.28, t: 0.16, b: 0.16 }, sz: variant === 'formula' ? 20 : 18, accentColor: tk.accentText, bold: true, align: variant === 'formula' ? 'ctr' : 'l', font: variant === 'formula' ? 'Georgia' : theme.fonts.heading, lh: 1.38,
+        marginsIn: { l: 0.32, r: 0.28, t: 0.16, b: 0.16 }, sz: variant === 'formula' ? 20 : 18, accentColor: tk.accentText, bold: true, align: variant === 'formula' ? 'ctr' : 'l', font: variant === 'formula' ? 'Georgia, Liberation Serif, serif' : theme.fonts.heading, lh: 1.38,
       }))
       cursorY += calloutH + 0.20
     }

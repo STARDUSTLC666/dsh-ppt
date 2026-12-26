@@ -80,10 +80,45 @@ function presentationXml(bytes) {
   return presentation
 }
 
+function slideCount(xml) {
+  const list = /<(?:[\w.-]+:)?sldIdLst\b[^>]*>([\s\S]*?)<\/(?:[\w.-]+:)?sldIdLst\s*>/.exec(xml.replace(/<!--[\s\S]*?-->/g, ''))?.[1]
+  return (list?.match(/<(?:[\w.-]+:)?sldId\b/g) ?? []).length
+}
+
+function validPng(bytes, { width, height }) {
+  if (!Number.isSafeInteger(width) || !Number.isSafeInteger(height) || width < 1 || height < 1
+    || width > 8192 || height > 8192 || width * height > 16777216
+    || bytes.length < 45 || !bytes.subarray(0, 8).equals(PNG_SIGNATURE)
+    || bytes.readUInt32BE(8) !== 13 || bytes.toString('latin1', 12, 16) !== 'IHDR'
+    || bytes.readUInt32BE(16) !== width || bytes.readUInt32BE(20) !== height) return false
+  // Walk chunk boundaries without allocating a decompressed bitmap. IDAT
+  // chunks form one contiguous stream and IEND must terminate the file.
+  let dataBytes = 0, zlibHeader = 0, inData = false, endedData = false
+  for (let offset = 33; offset + 12 <= bytes.length;) {
+    const size = bytes.readUInt32BE(offset), type = bytes.toString('latin1', offset + 4, offset + 8)
+    const payload = offset + 8
+    offset += size + 12
+    if (offset > bytes.length || type === 'IHDR') return false
+    if (type === 'IEND') {
+      // Two-byte zlib header, deflate block, four-byte Adler trailer. PNG
+      // requires deflate with a window <= 32 KiB and no preset dictionary.
+      return size === 0 && offset === bytes.length && dataBytes >= 8 &&
+        (zlibHeader & 0x8f20) === 0x0800 && zlibHeader % 31 === 0
+    }
+    if (type === 'IDAT') {
+      if (endedData) return false
+      inData = true
+      for (let j = 0; j < size && dataBytes + j < 2; j++) zlibHeader = zlibHeader * 256 + bytes[payload + j]
+      dataBytes += size
+    } else if (inData) endedData = true
+  }
+  return false
+}
+
 function geometry(bytes, width) {
   const xml = presentationXml(bytes), tag = xml.match(/<(?:[\w.-]+:)?sldSz\b[^>]*>/)?.[0]
   const cx = Number(tag?.match(/\bcx\s*=\s*["'](\d+)["']/)?.[1]), cy = Number(tag?.match(/\bcy\s*=\s*["'](\d+)["']/)?.[1])
-  const count = (xml.match(/<(?:[\w.-]+:)?sldId\b/g) ?? []).length
+  const count = slideCount(xml)
   if (!Number.isSafeInteger(cx) || !Number.isSafeInteger(cy) || cx <= 0 || cy <= 0 || !count || count > PAGE_LIMIT) fail('PPTX 页面尺寸或页数无效（最多120页）', 'invalid-document')
   const dpi = width * 914400 / cx
   if (dpi < 24 || dpi > 600 || width * cy / cx > 8192) fail('目标宽度超出此 PPTX 页面尺寸的渲染限制', 'size-limit')
@@ -190,13 +225,16 @@ export async function renderDeck(options = {}, loadKit = loadRenderer) {
       const images = await converter.renderImages({ inputPath: snapshot, outputDir: join(staging, 'pages'), pages: 'all', dpi: shape.dpi, maxPages: PAGE_LIMIT, maxPixels: 16777216, maxDimension: 8192 }, opSig)
       abort(opSig)
       if (images.sourceSha256 !== sourceSha256 || !Number.isSafeInteger(images.pageCount) || images.pageCount < 1 || images.pageCount > PAGE_LIMIT || images.images?.length !== images.pageCount) fail('引擎未返回完整且匹配输入的逐页图片')
-      receipt.slideCount = images.pageCount; fonts.push(images.missingFonts ?? [])
-      const seen = new Set()
+      if (images.pageCount !== shape.slideCount) fail('渲染引擎返回的图片页数与 PPTX 页数不匹配')
+      fonts.push(images.missingFonts ?? [])
+      const seen = new Set(), files = new Set()
       for (const item of images.images) {
         const { record, bytes } = fileRecord(staging, item.path, budget)
         if (!Number.isSafeInteger(item.page) || item.page < 1 || item.page > images.pageCount || seen.has(item.page)) fail('引擎返回重复或无效页码')
         seen.add(item.page)
-        if (bytes.length < 24 || !bytes.subarray(0, 8).equals(PNG_SIGNATURE) || bytes.readUInt32BE(16) !== item.width || bytes.readUInt32BE(20) !== item.height || item.width * item.height > 16777216) fail('引擎PNG格式或尺寸不匹配')
+        if (files.has(record.file)) fail('引擎为多个页面返回了同一图片路径')
+        files.add(record.file)
+        if (!validPng(bytes, item)) fail('引擎PNG格式或尺寸不匹配')
         receipt.pngs.push({ page: item.page, ...record, width: item.width, height: item.height })
       }
       receipt.pngs.sort((a, b) => a.page - b.page)
@@ -244,6 +282,7 @@ function receiptFile(root, record) {
   relativeFile(root, p)
   const bytes = readBounded(p, OUTPUT_LIMIT, '渲染收据输出')
   if (bytes.length !== record.byteLength || sha256(bytes) !== record.sha256) fail('渲染输出内容已变化')
+  return bytes
 }
 
 export function readRenderReceipt(pptxPath, receiptPath) {
@@ -254,15 +293,18 @@ export function readRenderReceipt(pptxPath, receiptPath) {
     const input = readBounded(inputPath, INPUT_LIMIT, 'PPTX')
     if (input.length !== r.source.byteLength || sha256(input) !== r.source.sha256) return unverified('PPTX 与渲染时的内容不同', 'source-changed')
     if ((r.format !== 'pdf' && (r.pngs.length !== r.slideCount || !r.manifest)) || (r.format !== 'png' && !r.pdf) || (r.format === 'pdf' && r.pngs.length) || (r.format === 'png' && r.pdf)) return unverified('收据缺少完整渲染输出', 'incomplete-output')
+    if (slideCount(presentationXml(input)) !== r.slideCount) return unverified('收据页数与原始 PPTX 不匹配', 'incomplete-output')
     const records = [...r.pngs, ...(r.pdf ? [r.pdf] : []), ...(r.manifest ? [r.manifest] : [])]
     if (records.reduce((s, rec) => s + (Number.isSafeInteger(rec?.byteLength) ? rec.byteLength : OUTPUT_LIMIT + 1), 0) > OUTPUT_LIMIT) return unverified('收据输出总量超过128MiB', 'invalid-receipt')
+    if (new Set(records.map(rec => rec?.file)).size !== records.length) return unverified('收据中的输出文件路径重复', 'invalid-receipt')
     const pages = new Set()
     for (const img of r.pngs) {
       if (!Number.isSafeInteger(img.page) || img.page < 1 || img.page > r.slideCount || pages.has(img.page) || !Number.isSafeInteger(img.width) || !Number.isSafeInteger(img.height) || img.width < 1 || img.height < 1 || img.width * img.height > 16777216) return unverified('收据页码或图片尺寸无效', 'invalid-receipt')
       pages.add(img.page)
-      receiptFile(dirname(path), img)
+      if (!validPng(receiptFile(dirname(path), img), img)) return unverified('收据中的图片尺寸或格式不匹配', 'invalid-receipt')
     }
-    if (r.pdf) receiptFile(dirname(path), r.pdf)
+    r.pngs.sort((a, b) => a.page - b.page)
+    if (r.pdf && receiptFile(dirname(path), r.pdf).toString('ascii', 0, 5) !== '%PDF-') return unverified('收据中的 PDF 格式不匹配', 'invalid-receipt')
     if (r.manifest) receiptFile(dirname(path), r.manifest)
     return resultFromReceipt(r, path)
   } catch (e) { return unverified(`收据验证失败：${e.message}`, 'invalid-or-changed-output') }

@@ -8,7 +8,7 @@ import { escapeHtml } from './deck-chrome.mjs'
 import { cleanStr } from './deck-utils.mjs'
 
 const esc = escapeHtml
-const cleanLine = cleanStr
+const cleanLine = (value) => cleanStr(value)
 const stripMd = (v) => cleanLine(String(v ?? '').replace(/\*\*([^*]+)\*\*/g, '$1').replace(/`([^`]+)`/g, '$1'))
 const safeCssFont = (v, fb = 'system-ui, sans-serif') => String(v || fb).replace(/[<>{};\r\n]/g, '') || fb
 
@@ -21,21 +21,34 @@ const VISUAL_DIAGRAM_LAYOUTS = new Set([
 
 const FRAMING_LAYOUTS = new Set(['cover', 'closing', 'section'])
 const ONE_PAGER_VISUAL_LAYOUTS = new Set(['sankey', 'gantt', 'marimekko', 'harvey', 'table', 'mermaid', 'flowchart', 'sequence', 'code'])
-const BACKUP_SPLIT_RE = /\n\[(?:证据溯源|压缩归档|Condensed Backup|Evidence)/i
+const BACKUP_SPLIT_RE = /(?:^|\n)\s*\[(?:证据溯源|Evidence Provenance|Evidence|(?:压缩归档|Condensed Backup)(?:\s*·[^\]\r\n]*)?)\]/i
+const spokenNotes = (slide) => typeof slide?.notes === 'string' ? slide.notes.split(BACKUP_SPLIT_RE, 1)[0].trim() : ''
+
+// Match computeGaugeModel's precedence without exporting its illustrative
+// defaults as source data. Keep the raw numbers for spreadsheet cells.
+export function itemMeasures(layout, it, en) {
+  const value = layout === 'gauge' ? it.actual ?? it.value ?? it.after : it.value
+  const target = layout === 'gauge' ? it.target ?? it.before : undefined
+  const unit = cleanLine(it.unit), amount = cleanLine(value), goal = cleanLine(target)
+  const valueText = amount ? amount + unit : ''
+  const targetText = goal ? (en ? 'Target ' : '目标 ') + goal + unit : ''
+  return { value, target, valueText, targetText }
+}
 
 function collectSlideCopy(slide) {
   const parts = [slide?.title, slide?.subtitle, slide?.takeaway, slide?.text, ...(Array.isArray(slide?.bullets) ? slide.bullets : [])]
   if (Array.isArray(slide?.items)) {
     for (const it of slide.items) {
       if (!it || typeof it !== 'object') continue
-      parts.push(it.tag, it.title, it.value, it.unit, it.delta, it.text)
+      const { value, target } = itemMeasures(slide.layout, it)
+      parts.push(it.tag, it.title, value, target, it.unit, it.delta, it.text)
       if (Array.isArray(it.bullets)) parts.push(...it.bullets)
     }
   }
-  return parts.filter(Boolean).map(stripMd).join(' ')
+  return parts.map(stripMd).filter(Boolean).join(' ')
 }
 
-function slideCueLines(slide) {
+function slideCueLines(slide, en) {
   const cues = []
   if (typeof slide?.takeaway === 'string' && slide.takeaway.trim()) cues.push(cleanLine(slide.takeaway))
   if (Array.isArray(slide?.bullets)) {
@@ -44,7 +57,8 @@ function slideCueLines(slide) {
   if (!cues.length && Array.isArray(slide?.items)) {
     for (const it of slide.items.slice(0, 5)) {
       if (!it || typeof it !== 'object') continue
-      const p = [it.tag, it.title, it.value, it.text].map(cleanLine).filter(Boolean)
+      const { valueText, targetText } = itemMeasures(slide.layout, it, en)
+      const p = [it.tag, it.title, valueText, targetText, it.text].map(cleanLine).filter(Boolean)
       if (p.length) cues.push('• ' + p.join(' — '))
     }
   }
@@ -75,7 +89,7 @@ export function computePaceBudget(manifest, targetMinutes) {
 
   let estimatedSeconds = 0
   const rawEntries = slides.map((slide, i) => {
-    const rawNotes = cleanLine(slide?.notes)
+    const rawNotes = spokenNotes(slide)
     const usedNotes = rawNotes.length > 0
     const { cjkChars, latinWords } = countSpeechTokens(usedNotes ? stripMd(rawNotes) : collectSlideCopy(slide))
     const visualBonusSeconds = hasVisualComprehensionLoad(slide) ? 12 : 0
@@ -165,7 +179,8 @@ export function renderHandoutMarkdown(manifest, language, opts = {}) {
       for (const it of slide.items) {
         if (!it || typeof it !== 'object') continue
         const head = [it.tag, it.title].map(cleanLine).filter(Boolean).join(' · ')
-        const val = it.value !== undefined && it.value !== '' ? ` **${cleanLine(it.value)}${it.unit ? cleanLine(it.unit) : ''}**` : ''
+        const { valueText, targetText } = itemMeasures(slide.layout, it, en)
+        const val = (valueText ? ` **${valueText}**` : '') + (targetText ? ` (${targetText})` : '')
         const delta = it.delta ? ` (${cleanLine(it.delta)})` : ''
         const body = it.text ? ` — ${cleanLine(it.text)}` : ''
         lines.push(`- ${head || (en ? 'Item' : '条目')}${val}${delta}${body}`)
@@ -193,7 +208,7 @@ export function renderHandoutMarkdown(manifest, language, opts = {}) {
     }
     if (slide?.takeaway) lines.push(`> **${en ? 'Takeaway' : '核心结论'}**: ${cleanLine(slide.takeaway)}`, '')
     if (slide?.source) lines.push(`_${en ? 'Source' : '数据来源'}: ${cleanLine(slide.source)}_`, '')
-    const script = cleanLine(slide?.notes) ? String(slide.notes).trim() : (slideCueLines(slide) || (en ? '(Opening / transition slide — pause 2s and introduce next section.)' : '（过渡页 — 停顿 2 秒，引导进入下一章节。）'))
+    const script = cleanLine(slide?.notes) ? String(slide.notes).trim() : (slideCueLines(slide, en) || (en ? '(Opening / transition slide — pause 2s and introduce next section.)' : '（过渡页 — 停顿 2 秒，引导进入下一章节。）'))
     lines.push(`### ${en ? 'Speaker Script' : '演讲逐字稿 / 提词参考'}`, script, '', '---', '')
   })
 
@@ -306,10 +321,15 @@ export function renderOnePagerHtml(manifest, language, opts = {}) {
     if (pillars.length >= 6) break
     if (FRAMING_LAYOUTS.has(s.layout) || s.layout === 'agenda') continue
     const pts = []
-    if (Array.isArray(s.items)) for (const it of s.items.slice(0, 3)) { const l = [stripMd(it.title || it.tag), stripMd(it.text)].filter(Boolean).join(': '); if (l) pts.push(l) }
+    if (Array.isArray(s.items)) for (const it of s.items.slice(0, 3)) {
+      const { valueText, targetText } = itemMeasures(s.layout, it, en)
+      const gauge = s.layout === 'gauge' ? [valueText, targetText].filter(Boolean).join(' · ') : ''
+      const line = [it.title || it.tag, gauge, it.text].map(stripMd).filter(Boolean).join(': ')
+      if (line) pts.push(line)
+    }
     if (!pts.length && Array.isArray(s.bullets)) for (const b of s.bullets.slice(0, 3)) pts.push(stripMd(b))
-    if (!pts.length && s.takeaway) pts.push(stripMd(s.takeaway))
-    if (s.title || pts.length) pillars.push({ kicker: stripMd(s.kicker || s.layout || ''), title: stripMd(s.title), points: pts.slice(0, 3), takeaway: stripMd(s.takeaway) })
+    const takeaway = stripMd(s.takeaway)
+    if (s.title || pts.length || takeaway) pillars.push({ kicker: stripMd(s.kicker || s.layout || ''), title: stripMd(s.title), points: pts.filter(p => p && p !== takeaway), takeaway })
   }
 
   const actions = []
@@ -368,8 +388,8 @@ ${ONE_PAGER_CSS}
 // ---------------------------------------------------------------------------
 
 function formatSubtitleTime(totalSeconds, sep = ',') {
-  const s = Math.max(0, Number(totalSeconds) || 0)
-  const hrs = Math.floor(s / 3600), mins = Math.floor((s % 3600) / 60), secs = Math.floor(s % 60), ms = Math.round((s - Math.floor(s)) * 1000) % 1000
+  const totalMs = Math.max(0, Math.round((Number(totalSeconds) || 0) * 1000))
+  const hrs = Math.floor(totalMs / 3600000), mins = Math.floor(totalMs / 60000) % 60, secs = Math.floor(totalMs / 1000) % 60, ms = totalMs % 1000
   return `${String(hrs).padStart(2, '0')}:${String(mins).padStart(2, '0')}:${String(secs).padStart(2, '0')}${sep}${String(ms).padStart(3, '0')}`
 }
 
@@ -379,16 +399,28 @@ function splitCaptionPhrases(text, maxChars = 48) {
   const chunks = []
   for (const para of raw.split(/\n+/)) {
     const clean = stripMd(para).replace(/^[-•▸*]\s*/, '').trim()
-    if (!clean || /^\[(?:证据溯源|压缩归档|Condensed Backup|Evidence)/i.test(clean)) continue
-    for (const sent of clean.split(/(?<=[。！？.!?;；])\s*/).map((s) => s.trim()).filter(Boolean)) {
-      if (sent.length <= maxChars) chunks.push(sent)
-      else for (let i = 0; i < sent.length; i += maxChars) chunks.push(sent.slice(i, i + maxChars).trim())
+    if (!clean || BACKUP_SPLIT_RE.test(clean)) continue
+    // A dot within a decimal or URL is not a sentence boundary. Split long
+    // captions on a nearby word boundary without severing a surrogate pair.
+    for (const sent of clean.split(/(?<=[。！？!?;；])\s*|(?<=\.)\s+/)) {
+      const chars = Array.from(sent.trim())
+      for (let i = 0; i < chars.length;) {
+        let end = Math.min(chars.length, i + maxChars)
+        if (end < chars.length && chars[end] !== ' ') {
+          for (let j = end - 1; j > i + maxChars / 2; j--) {
+            if (chars[j] === ' ') { end = j + 1; break }
+          }
+        }
+        const line = chars.slice(i, end).join('').trim()
+        if (line) chunks.push(line)
+        i = end
+      }
     }
   }
-  return chunks.filter(Boolean).slice(0, 6)
+  return chunks
 }
 
-function buildSubtitleCues(manifest, language = 'zh', precomputedPace = null) {
+function buildSubtitleCues(manifest, language, precomputedPace = null) {
   const pace = precomputedPace || computePaceBudget(manifest)
   const slides = Array.isArray(manifest?.slides) ? manifest.slides : []
   const isEn = (language || manifest?.language) === 'en'
@@ -397,20 +429,25 @@ function buildSubtitleCues(manifest, language = 'zh', precomputedPace = null) {
 
   slides.forEach((slide, idx) => {
     const duration = Math.max(6, Number(pace.slides?.[idx]?.seconds) || 20)
-    const rawNotes = typeof slide?.notes === 'string' && slide.notes.trim() ? slide.notes.split(BACKUP_SPLIT_RE)[0].trim() : ''
+    const rawNotes = spokenNotes(slide)
     const titleFallback = stripMd(slide?.title || (isEn ? `Slide ${idx + 1}` : `第 ${idx + 1} 页`))
-    const fallbackText = [titleFallback, slide?.takeaway ? stripMd(slide.takeaway) : slideCueLines(slide)].filter(Boolean).join('\n')
+    const fallbackText = [titleFallback, slide?.takeaway ? stripMd(slide.takeaway) : slideCueLines(slide, isEn)].filter(Boolean).join('\n')
     const lines = splitCaptionPhrases(rawNotes || fallbackText, isEn ? 68 : 42)
     const safeLines = lines.length ? lines : [titleFallback]
     const totalWeight = safeLines.reduce((sum, l) => sum + Math.max(4, l.length), 0)
-    let localStart = cursorSec
+    // Reserve a readable floor if the budget allows. Divide the remainder
+    // cumulatively so rounding never makes one cue overlap the next slide.
+    const durationMs = Math.round(duration * 1000)
+    const floorMs = Math.min(1500, Math.floor(durationMs / safeLines.length))
+    const remaining = durationMs - floorMs * safeLines.length
+    let elapsedMs = 0, weight = 0
     safeLines.forEach((line, lIdx) => {
-      const share = lIdx === safeLines.length - 1 ? (cursorSec + duration) - localStart : Math.max(2, Number(((Math.max(4, line.length) / totalWeight) * duration).toFixed(2)))
-      const localEnd = Math.min(cursorSec + duration, localStart + share)
-      cues.push({ index: cues.length + 1, slide: idx + 1, start: localStart, end: Math.max(localStart + 1.5, localEnd), text: line })
-      localStart = localEnd
+      weight += Math.max(4, line.length)
+      const endMs = (lIdx + 1) * floorMs + Math.round(remaining * weight / totalWeight)
+      cues.push({ index: cues.length + 1, slide: idx + 1, start: cursorSec + elapsedMs / 1000, end: cursorSec + endMs / 1000, text: line })
+      elapsedMs = endMs
     })
-    cursorSec += duration
+    cursorSec += durationMs / 1000
   })
   return cues
 }
@@ -420,11 +457,11 @@ export function renderSubtitlesSrt(manifest, language, opts = {}) {
 }
 
 export function renderSubtitlesVtt(manifest, language, opts = {}) {
-  return 'WEBVTT\n\n' + buildSubtitleCues(manifest, language, opts.pace).map((c) => `${formatSubtitleTime(c.start, '.')} --> ${formatSubtitleTime(c.end, '.')}\n${c.text}\n`).join('\n')
+  return 'WEBVTT\n\n' + buildSubtitleCues(manifest, language, opts.pace).map((c) => `${formatSubtitleTime(c.start, '.')} --> ${formatSubtitleTime(c.end, '.')}\n${c.text.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')}\n`).join('\n')
 }
 
 /** Offline, sibling-file links only. No credentials or application server needed. */
-export function renderDelivery(manifest, files = {}, language, opts = {}) {
+export function renderDelivery(manifest, files = {}, language = manifest?.language || 'zh', opts = {}) {
   const label = (zh, en) => language === 'en' ? en : language === 'bilingual' ? zh + ' · ' + en : zh
   const issues = manifest.quality?.issues ?? []
   const draft = issues.some((issue) => issue.code === 'template-unfilled')
@@ -457,7 +494,7 @@ export function renderDelivery(manifest, files = {}, language, opts = {}) {
     `预计演讲时长 ${paceBudget.estimatedMinutes} 分钟（目标 ${paceBudget.targetMinutes} 分钟）${paceBudget.overBudgetSlides.length ? ` · 超预算页：${paceBudget.overBudgetSlides.join(', ')}` : ''}`,
     `Estimated speaking pace: ${paceBudget.estimatedMinutes} min (target ${paceBudget.targetMinutes} min)${paceBudget.overBudgetSlides.length ? ` · Over-budget slides: ${paceBudget.overBudgetSlides.join(', ')}` : ''}`,
   )
-  const slideCues = (manifest.slides || []).map((s) => slideCueLines(s))
+  const slideCues = (manifest.slides || []).map((s) => slideCueLines(s, language === 'en'))
   const searchIndex = (manifest.slides || []).map((s, idx) => ({
     slide: idx + 1, title: stripMd(s.title || label('无标题', 'Untitled')), kicker: stripMd(s.kicker || ''),
     layout: s.layout || 'bullets', evidenceIds: Array.isArray(s.evidenceIds) ? s.evidenceIds : [],
@@ -467,10 +504,10 @@ export function renderDelivery(manifest, files = {}, language, opts = {}) {
     if (Array.isArray(s.evidenceIds)) for (const id of s.evidenceIds) { if (!evCites.has(id)) evCites.set(id, []); evCites.get(id).push(idx + 1) }
   })
   const evidenceIndex = Array.isArray(manifest.evidence)
-    ? manifest.evidence.map((ev) => ({ id: ev.id, claim: stripMd(ev.claim || ''), source: stripMd(ev.source || ''), confidence: ev.confidence || 'verified', slides: evCites.get(ev.id) || [] }))
+    ? manifest.evidence.map((ev) => ({ id: ev.id, claim: stripMd(ev.claim || ''), source: stripMd(ev.source || ''), confidence: ev.confidence || 'unverified', slides: evCites.get(ev.id) || [] }))
     : []
   const slideSubtitles = (manifest.slides || []).map((s, idx) => {
-    const rawNotes = typeof s.notes === 'string' && s.notes.trim() ? s.notes.split(BACKUP_SPLIT_RE)[0].trim() : ''
+    const rawNotes = spokenNotes(s)
     const first = splitCaptionPhrases(rawNotes || [stripMd(s.title || ''), stripMd(s.takeaway || ''), slideCues[idx] || ''].filter(Boolean).join('\n'), language === 'en' ? 96 : 64)[0]
     return first || stripMd(s.title || '')
   })
@@ -488,7 +525,7 @@ export function renderDelivery(manifest, files = {}, language, opts = {}) {
       presenterTitle: label('演讲者提词台', 'Presenter Console'), currentSlide: label('当前画面', 'CURRENT SLIDE'), nextSlide: label('下一页预览', 'NEXT SLIDE'), teleprompter: label('演讲提词器', 'TELEPROMPTER'), autoCueBadge: label('自动提纲提示（无手写备注）', 'Auto cue (no speaker notes)'), paceBudgetLabel: label('本页预算', 'Budget'), paceOverLabel: label('超预算', 'Over'), paceShortLabel: label('偏短', 'Short'), noNotes: label('本页暂无演讲备注与要点提示', 'No notes or cues for this slide'), elapsed: label('已用时间', 'Elapsed'), remaining: label('目标倒计时', 'Remaining'),
       pause: label('暂停', 'Pause'), resume: label('继续', 'Resume'), reset: label('重置计时', 'Reset'), black: label('黑屏', 'Black'), unblack: label('取消黑屏', 'Unblack'), white: label('白屏', 'White'), unwhite: label('取消白屏', 'Unwhite'), laser: label('激光笔 (L)', 'Laser (L)'), endShow: label('结束放映', 'End'), popupBlocked: label('浏览器拦截了演讲者窗口，请允许弹窗后按 P 重试。', 'Presenter popup was blocked. Allow popups and press P to retry.'), laserOn: label('虚拟激光笔已开启（移动鼠标指示，按 L 关闭）', 'Laser pointer ON (move pointer, press L to off)'), laserOff: label('虚拟激光笔已关闭', 'Laser pointer OFF'),
       drawOn: label('实时白板画笔已开启（按 Z 撤销，C 清屏，D/Esc 退出）', 'Whiteboard pen ON (Z undo, C clear, D/Esc exit)'), drawOff: label('实时白板画笔已关闭', 'Whiteboard pen OFF'), jumpEmpty: label('未找到匹配的页面或证据编号', 'No matching slides or evidence entries'), autoTourStart: label('自动导览', 'Auto-Tour'), autoTourStop: label('停止导览', 'Stop Tour'), qaFinished: label('Q&A 倒计时结束', 'Q&A time is up'), reviewCommentSaved: label('已保存当前页审阅批注', 'Review comment pinned to slide'), reviewCommentEmpty: label('暂无批注；按 R 添加当前页修改意见并导出给 AI 修订', 'No comments yet; add feedback for this slide and export JSON for AI revision'), reviewExported: label('已导出 review-feedback.json，可直接发给 AI 自动修订', 'Exported review-feedback.json for AI revision'),
-      hint: label('← → 翻页 · P/空格 暂停 · T 重置 · A+/A- 字号 · L 激光笔 · B/W 黑白屏 · Esc 结束', '← → Navigate · T Reset · A+/A- Zoom · L Laser · B/W Blank · Esc End'),
+      hint: label('← → / 空格 翻页 · P 暂停 · T 重置 · A+/A- 字号 · L 激光笔 · B/W 黑白屏 · Esc 结束', '← → Navigate · T Reset · A+/A- Zoom · L Laser · B/W Blank · Esc End'),
     },
   }
 
@@ -541,7 +578,8 @@ function initDelivery(go, setOverview, current, total, cfg) {
   // Offline Review Comments Drawer ('R')
   const rcKey = 'dsh-ppt-feedback-' + (cfg?.channelId || 'deck')
   let reviewComments = []
-  try { const p = JSON.parse(localStorage.getItem(rcKey) || '[]'); if (Array.isArray(p)) reviewComments = p } catch (_) {}
+  try { const p = JSON.parse(localStorage.getItem(rcKey) || '[]'); if (Array.isArray(p)) reviewComments = p.filter(c =>
+    Number.isInteger(c?.slide) && c.slide > 0 && c.slide <= total && typeof c.text === 'string') } catch (_) {}
   const persistComments = () => { try { localStorage.setItem(rcKey, JSON.stringify(reviewComments)) } catch (_) {} }
   const updateCommentsContext = (idx) => {
     if (!rcSlideCtx) return
@@ -617,6 +655,7 @@ function initDelivery(go, setOverview, current, total, cfg) {
   function renderJumpResults(queryRaw) {
     if (!jumpResults) return
     const q = String(queryRaw || '').trim().toLowerCase(), items = []
+    const exactPage = Number(/^p?0*(\d+)$/.exec(q)?.[1])
     for (const ev of (cfg?.evidenceIndex || [])) {
       if (q && !`${ev.id} ${ev.claim} ${ev.source}`.toLowerCase().includes(q)) continue
       if (q) items.push({ kind: 'evidence', slide: ev.slides?.[0] || 1, badge: `[${ev.id}]`, title: ev.claim || ev.source, meta: `${ev.source}${ev.slides?.length ? ` · P${ev.slides.join(', P')}` : ''}` })
@@ -624,9 +663,14 @@ function initDelivery(go, setOverview, current, total, cfg) {
     const liveSlides = Array.from(document.querySelectorAll('.slide'))
     for (const s of (cfg?.searchIndex || [])) {
       const el = liveSlides[s.slide - 1], domText = el ? `${el.textContent || ''} ${el.dataset?.notes || ''}` : ''
-      if (q && !`${s.slide} ${s.title} ${s.kicker} ${s.layout} ${(s.evidenceIds || []).join(' ')} ${domText}`.toLowerCase().includes(q)) continue
+      if (q && s.slide !== exactPage && !`${s.slide} ${s.title} ${s.kicker} ${s.layout} ${(s.evidenceIds || []).join(' ')} ${domText}`.toLowerCase().includes(q)) continue
       items.push({ kind: 'slide', slide: s.slide, badge: `P${String(s.slide).padStart(2, '0')}`, title: s.title, meta: [s.kicker, s.layout, (s.evidenceIds || []).map(id => `[${id}]`).join(' ')].filter(Boolean).join(' · ') })
     }
+    // Exact page and evidence IDs take priority over incidental text hits,
+    // even when more than fourteen earlier slides contain the same number.
+    const hit = items.findIndex(item => exactPage ? item.kind === 'slide' && item.slide === exactPage
+      : item.kind === 'evidence' && item.badge.toLowerCase() === '[' + q + ']')
+    if (hit > 0) items.unshift(items.splice(hit, 1)[0])
     jumpMatches = items.slice(0, 14); jumpSelected = 0
     if (!jumpMatches.length) { jumpResults.innerHTML = `<li class="dsh-jump-empty">${esc(L.jumpEmpty || 'No matches')}</li>`; return }
     jumpResults.innerHTML = jumpMatches.map((m, idx) => `<li role="option" class="${idx === 0 ? 'is-selected' : ''}" data-jump-idx="${idx}"><span class="dsh-jump-badge${m.kind === 'evidence' ? ' is-ev' : ''}">${esc(m.badge)}</span><span class="dsh-jump-main"><strong>${esc(m.title)}</strong>${m.meta ? `<small>${esc(m.meta)}</small>` : ''}</span></li>`).join('')
@@ -644,9 +688,13 @@ function initDelivery(go, setOverview, current, total, cfg) {
   $('dsh-jump-close')?.addEventListener('click', () => jumpDialog?.close())
   jumpInput?.addEventListener('input', () => renderJumpResults(jumpInput.value))
   jumpInput?.addEventListener('keydown', e => {
+    if (e.isComposing) return
     if ((e.key === 'ArrowDown' || e.key === 'ArrowUp') && jumpMatches.length) {
       e.preventDefault(); jumpSelected = (jumpSelected + (e.key === 'ArrowDown' ? 1 : jumpMatches.length - 1)) % jumpMatches.length
-      jumpResults.querySelectorAll('[data-jump-idx]').forEach((el, idx) => el.classList.toggle('is-selected', idx === jumpSelected))
+      jumpResults.querySelectorAll('[data-jump-idx]').forEach((el, idx) => {
+        el.classList.toggle('is-selected', idx === jumpSelected)
+        if (idx === jumpSelected) el.scrollIntoView?.({ block: 'nearest' })
+      })
     } else if (e.key === 'Enter' && jumpMatches[jumpSelected]) {
       e.preventDefault(); go(Math.max(0, Math.min(total - 1, jumpMatches[jumpSelected].slide - 1))); setOverview(false); jumpDialog.close()
     }
@@ -709,33 +757,42 @@ function initDelivery(go, setOverview, current, total, cfg) {
   }
 
   // Q&A Countdown Timer ('T')
-  let qaPresetMins = 3, qaRemainSec = 180, qaRunning = false, qaInterval = null
+  const qaStartLabel = qaToggleBtn?.textContent || 'Start'
+  let qaPresetMins = 3, qaRemainingMs = 180000, qaRunning = false, qaInterval = null, qaDeadline = 0
   function renderQaTimer() {
     if (!qaReadout || !qaTimer) return
-    const sec = Math.max(0, qaRemainSec)
+    const sec = Math.ceil(qaRemainingMs / 1000)
     qaReadout.textContent = String(Math.floor(sec / 60)).padStart(2, '0') + ':' + String(sec % 60).padStart(2, '0')
-    qaTimer.classList.toggle('is-warn', qaRemainSec > 0 && qaRemainSec <= 30)
-    qaTimer.classList.toggle('is-over', qaRemainSec === 0)
-    if (qaToggleBtn) qaToggleBtn.textContent = qaRunning ? (L.pause || 'Pause') : (L.resume || 'Start')
+    qaTimer.classList.toggle('is-warn', sec > 0 && sec <= 30)
+    qaTimer.classList.toggle('is-over', sec === 0)
+    if (qaToggleBtn) qaToggleBtn.textContent = qaRunning ? (L.pause || 'Pause') : (sec === 0 || qaRemainingMs === qaPresetMins * 60000 ? qaStartLabel : L.resume || 'Resume')
   }
-  const stopQaInterval = () => { if (qaInterval) { clearInterval(qaInterval); qaInterval = null } qaRunning = false; renderQaTimer() }
+  function stopQaInterval(reset = false) {
+    if (qaInterval !== null) clearInterval(qaInterval)
+    if (qaRunning) qaRemainingMs = Math.max(0, qaDeadline - performance.now())
+    if (reset) qaRemainingMs = qaPresetMins * 60000
+    qaInterval = null; qaRunning = false; renderQaTimer()
+  }
   function startQaTimer() {
-    if (qaRemainSec <= 0) qaRemainSec = qaPresetMins * 60
-    if (qaInterval) clearInterval(qaInterval)
+    if (qaRemainingMs <= 0) qaRemainingMs = qaPresetMins * 60000
+    // Chromium throttles callbacks in background tabs. Never count callbacks
+    // as elapsed seconds, and preserve partial seconds across pauses.
+    qaDeadline = performance.now() + qaRemainingMs
     qaRunning = true; renderQaTimer()
     qaInterval = setInterval(() => {
-      qaRemainSec = Math.max(0, qaRemainSec - 1); renderQaTimer()
-      if (qaRemainSec === 0) { stopQaInterval(); showToast(L.qaFinished || 'Q&A finished', 3200) }
+      qaRemainingMs = Math.max(0, qaDeadline - performance.now())
+      if (qaRemainingMs === 0) { stopQaInterval(); showToast(L.qaFinished || 'Q&A finished', 3200) }
+      else renderQaTimer()
     }, 1000)
   }
   const toggleQaPill = () => { if (!qaTimer) return; const open = qaTimer.hidden; qaTimer.hidden = !open; if (!open) stopQaInterval(); else renderQaTimer() }
   if (qaTimer) {
     qaTimer.querySelectorAll('.dsh-qa-preset').forEach(btn => btn.addEventListener('click', () => {
-      qaPresetMins = Number(btn.dataset.mins) || 3; qaRemainSec = qaPresetMins * 60; stopQaInterval()
+      qaPresetMins = Number(btn.dataset.mins) || 3; stopQaInterval(true)
       qaTimer.querySelectorAll('.dsh-qa-preset').forEach(b => b.classList.toggle('is-active', b === btn))
     }))
     qaToggleBtn?.addEventListener('click', () => (qaRunning ? stopQaInterval() : startQaTimer()))
-    $('dsh-qa-reset')?.addEventListener('click', () => { qaRemainSec = qaPresetMins * 60; stopQaInterval() })
+    $('dsh-qa-reset')?.addEventListener('click', () => { stopQaInterval(true) })
     $('dsh-qa-close')?.addEventListener('click', () => { qaTimer.hidden = true; stopQaInterval() })
   }
 
@@ -770,12 +827,18 @@ function initDelivery(go, setOverview, current, total, cfg) {
 
   // Dual-Screen Presenter Console (BroadcastChannel + postMessage + Laser)
   let consoleWin = null, consoleInitSent = false, laserActive = false, bc = null
-  try { if (typeof BroadcastChannel === 'function' && cfg?.channelId) bc = new BroadcastChannel('dsh-ppt-presenter-' + cfg.channelId) } catch (_) {}
+  // A window and its presenter share one private session, even if a second
+  // copy of the same deck is open. Use only one transport for each command.
+  const channelName = 'dsh-ppt-presenter-' + (window.crypto?.randomUUID?.() || Math.random().toString(36).slice(2))
+  try { if (typeof BroadcastChannel === 'function') bc = new BroadcastChannel(channelName) } catch (_) {}
   const slidesList = Array.from(document.querySelectorAll('.slide'))
   const notesOf = i => slidesList[i]?.dataset?.notes || '', cueOf = i => cfg?.slideCues?.[i] || ''
   const titleOf = i => (slidesList[i]?.querySelector('h1,h2,.statement-title,.quote-text')?.textContent || '').trim()
   const consoleOpen = () => { try { return Boolean(consoleWin && !consoleWin.closed) } catch (_) { return false } }
-  const broadcast = (p) => { if (bc) { try { bc.postMessage(p) } catch (_) {} } if (consoleOpen()) { try { consoleWin.postMessage(p, '*') } catch (_) {} } }
+  const broadcast = (p) => {
+    if (consoleOpen()) { try { consoleWin.postMessage(p, '*'); return } catch (_) {} }
+    if (bc) { try { bc.postMessage(p) } catch (_) {} }
+  }
   function applyLaser(active, nx, ny) {
     laserActive = Boolean(active); if (!laserDot) return
     if (!laserActive || typeof nx !== 'number' || typeof ny !== 'number') { laserDot.style.display = 'none'; return }
@@ -791,33 +854,48 @@ function initDelivery(go, setOverview, current, total, cfg) {
   }
 
   function presenterConsoleHtml() {
-    const channelName = cfg?.channelId ? ('dsh-ppt-presenter-' + cfg.channelId) : '', targetSecs = (cfg?.targetMinutes || total || 5) * 60
+    const targetSecs = (cfg?.targetMinutes || total || 5) * 60
     const cs = getComputedStyle(document.documentElement), val = (k, fb) => cs.getPropertyValue(k).trim() || fb
     const css = `:root{--bg:${val('--bg', '#0B1120')};--panel:${val('--panel', '#131C31')};--fg:${val('--fg', '#F1F5F9')};--muted:${val('--muted', '#94A3B8')};--accent:${val('--accent', '#3B82F6')};--accent2:${val('--accent2', '#10B981')};--font-heading:${val('--font-heading', 'sans-serif')};--font-body:${val('--font-body', 'sans-serif')}}*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--fg);font-family:var(--font-body);height:100vh;display:flex;flex-direction:column;overflow:hidden}header{display:flex;align-items:center;gap:14px;padding:10px 18px;border-bottom:1px solid color-mix(in srgb,var(--muted) 35%,transparent);font-size:13px;color:var(--muted)}header #ptitle{color:var(--fg);font-weight:700;flex:1;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}main{flex:1;display:grid;grid-template-columns:1.18fr .82fr;gap:12px;padding:12px 16px;min-height:0}.col{display:flex;flex-direction:column;gap:10px;min-height:0}.card{background:var(--panel);border:1px solid color-mix(in srgb,var(--muted) 28%,transparent);border-radius:12px;padding:10px 12px;min-height:0;display:flex;flex-direction:column;gap:6px}.card-notes{flex:1}.lbl-row{display:flex;align-items:center;justify-content:space-between;gap:8px}.lbl{color:var(--accent);font-size:11px;font-weight:700;letter-spacing:.12em;text-transform:uppercase}.cue-badge{font-size:11px;color:var(--muted);padding:2px 8px;border-radius:99px;border:1px solid color-mix(in srgb,var(--muted) 35%,transparent)}.cue-badge.is-over{color:#EF4444;border-color:#EF4444}.cue-badge.is-short{color:#F59E0B;border-color:#F59E0B}.pv{position:relative;width:100%;aspect-ratio:16/9;overflow:hidden;border-radius:8px;background:var(--bg);border:1px solid color-mix(in srgb,var(--muted) 25%,transparent);--pv-scale:.3}.pv.laser-on{cursor:crosshair}.pv-slide{position:absolute;left:0;top:0;transform:translate(var(--pv-x,0px),var(--pv-y,0px)) scale(var(--pv-scale,.25));transform-origin:top left;pointer-events:none}.pv-slide .slide{display:flex !important;position:absolute;left:0;top:0;width:100vw;height:100vh;animation:none !important}.pv-slide .bullets li{opacity:1 !important;animation:none !important}#pv-laser-preview{position:absolute;width:12px;height:12px;border-radius:99px;background:#EF4444;box-shadow:0 0 10px 4px rgba(239,68,68,.65);transform:translate(-50%,-50%);pointer-events:none;display:none;z-index:20}#thumbs{display:flex;gap:8px;overflow-x:auto;padding-bottom:4px}#thumbs .thumb{position:relative;flex:0 0 128px;aspect-ratio:16/9;border-radius:8px;overflow:hidden;border:1px solid color-mix(in srgb,var(--muted) 35%,transparent);cursor:pointer;background:var(--bg);--pv-scale:.09}#thumbs .thumb.is-current{outline:2px solid var(--accent);outline-offset:1px}#pnotes{font-size:var(--notes-size,20px);line-height:1.65;white-space:pre-wrap;overflow:auto;flex:1}.timers{display:flex;align-items:center;gap:14px;font-variant-numeric:tabular-nums}.timer-box{display:flex;flex-direction:column;line-height:1.15}.timer-lbl{font-size:10px;color:var(--muted);text-transform:uppercase;letter-spacing:.08em}#ptimer{font-size:20px;font-weight:700;color:var(--accent)}#ppace{font-size:18px;font-weight:700;color:var(--accent2)}#ppace.is-warn{color:#F59E0B}#ppace.is-over{color:#EF4444}footer{display:flex;align-items:center;gap:8px;padding:9px 16px;border-top:1px solid color-mix(in srgb,var(--muted) 35%,transparent);flex-wrap:wrap}button{background:color-mix(in srgb,var(--panel) 90%,transparent);color:var(--fg);border:1px solid color-mix(in srgb,var(--muted) 45%,transparent);border-radius:99px;padding:6px 12px;min-height:34px;font:inherit;font-size:13px;cursor:pointer}button:hover{border-color:var(--accent);color:var(--accent)}button[aria-pressed="true"]{background:var(--accent);color:var(--bg);border-color:var(--accent)}.bar{flex:1;min-width:90px;height:8px;background:color-mix(in srgb,var(--muted) 28%,transparent);border-radius:99px;overflow:hidden}#pprog{height:100%;width:0;background:var(--accent);transition:width .2s}.hint{color:var(--muted);font-size:11px;width:100%}`
-    const js = `var total=0,index=0,elapsed=0,started=Date.now(),paused=false,notesSize=20,slides=[],cues=[],budgets=[],targetSecs=${targetSecs},curBlank=null,laserOn=false,initialized=false,readyTries=0,bc=null;try{if(typeof BroadcastChannel==="function"&&${JSON.stringify(channelName)})bc=new BroadcastChannel(${JSON.stringify(channelName)})}catch(_){}function q(i){return document.getElementById(i)}function post(m){try{if(bc)bc.postMessage(m)}catch(_){}try{if(window.opener)window.opener.postMessage(m,"*")}catch(_){}}function fmt(ms,sg){var neg=ms<0,s=Math.floor(Math.abs(ms)/1000),m=Math.floor(s/60);s%=60;var h=Math.floor(m/60);m%=60;return(neg&&sg?"-":"")+(h>0?(h<10?"0":"")+h+":":"")+(m<10?"0":"")+m+":"+(s<10?"0":"")+s}function clock(){var d=new Date();return("0"+d.getHours()).slice(-2)+":"+("0"+d.getMinutes()).slice(-2)+":"+("0"+d.getSeconds()).slice(-2)}function tick(){if(!paused)elapsed=Date.now()-started;q("ptimer").textContent=fmt(elapsed,false);var r=targetSecs*1000-elapsed,pe=q("ppace");pe.textContent=fmt(r,true);pe.classList.toggle("is-warn",r>0&&r<60000);pe.classList.toggle("is-over",r<=0);q("pclock").textContent=clock();if(window.requestAnimationFrame)requestAnimationFrame(tick);else setTimeout(tick,250)}function fitBox(b){var rw=b.clientWidth||320,rh=b.clientHeight||180,vw=window.innerWidth||1280,vh=window.innerHeight||720,s=Math.min(rw/vw,rh/vh);b.style.setProperty("--pv-scale",String(s));b.style.setProperty("--pv-x",(rw-vw*s)/2+"px");b.style.setProperty("--pv-y",(rh-vh*s)/2+"px")}function fit(){fitBox(q("pv-cur"));fitBox(q("pv-next"));var th=q("thumbs").children;for(var i=0;i<th.length;i++)fitBox(th[i])}function setSlide(b,h){var d=b.id==="pv-cur"?q("pv-laser-preview"):null;b.innerHTML="";var f=document.createElement("div");f.className="pv-slide";f.innerHTML=h;b.appendChild(f);if(d)b.appendChild(d)}function buildThumbs(){var b=q("thumbs");b.innerHTML="";slides.forEach(function(h,i){var t=document.createElement("div");t.className="thumb";var f=document.createElement("div");f.className="pv-slide";f.innerHTML=h;t.appendChild(f);t.addEventListener("click",function(){post({__dshPpt:"cmd",kind:"go",index:i})});b.appendChild(t)});fit()}function renderState(st){index=st.index;total=st.total||total;q("pcounter").textContent=(index+1)+" / "+total;setSlide(q("pv-cur"),slides[index]||"");setSlide(q("pv-next"),slides[(index+1)%total]||"");var hasNotes=Boolean(st.notes&&st.notes.trim()),cue=st.cue||cues[index]||"";q("pcue-badge").style.display=(!hasNotes&&cue)?"inline-block":"none";var b=st.budget||budgets[index],be=q("pslide-budget");if(b&&be){var txt=${JSON.stringify(L.paceBudgetLabel || 'Budget')}+" "+fmt((b.seconds||0)*1000,false);if(b.status==="over-budget")txt+=" · "+${JSON.stringify(L.paceOverLabel || 'Over')};else if(b.status==="under-budget")txt+=" · "+${JSON.stringify(L.paceShortLabel || 'Short')};be.textContent=txt;be.classList.toggle("is-over",b.status==="over-budget");be.classList.toggle("is-short",b.status==="under-budget");be.style.display="inline-block"}else if(be)be.style.display="none";q("pnotes").textContent=hasNotes?st.notes:(cue||${JSON.stringify(L.noNotes || 'No notes')});q("pprog").style.width=((index+1)/Math.max(1,total)*100)+"%";curBlank=st.blank||null;q("pv-black").setAttribute("aria-pressed",curBlank==="black"?"true":"false");q("pv-white").setAttribute("aria-pressed",curBlank==="white"?"true":"false");q("pv-black").textContent=curBlank==="black"?${JSON.stringify(L.unblack || 'Unblack')}:${JSON.stringify(L.black || 'Black')};q("pv-white").textContent=curBlank==="white"?${JSON.stringify(L.unwhite || 'Unwhite')}:${JSON.stringify(L.white || 'White')};if(typeof st.laser==="boolean"){laserOn=st.laser;syncLaserUi()}var th=q("thumbs").children;for(var i=0;i<th.length;i++)th[i].classList.toggle("is-current",i===index);fit()}function syncLaserUi(){q("laser-btn").setAttribute("aria-pressed",laserOn?"true":"false");q("pv-cur").classList.toggle("laser-on",laserOn);if(!laserOn)q("pv-laser-preview").style.display="none"}function toggleLaser(){laserOn=!laserOn;syncLaserUi();post({__dshPpt:"cmd",kind:"laser",active:laserOn,x:0.5,y:0.5})}function togglePause(){paused=!paused;if(!paused)started=Date.now()-elapsed;var b=q("pause");b.setAttribute("aria-pressed",paused?"true":"false");b.textContent=paused?${JSON.stringify(L.resume || 'Resume')}:${JSON.stringify(L.pause || 'Pause')}}function resetTimer(){started=Date.now();elapsed=0}function applyNotesSize(){document.documentElement.style.setProperty("--notes-size",notesSize+"px")}function handleMsg(d){if(!d)return;if(d.__dshPpt==="init"&&!initialized){initialized=true;slides=d.slides||[];cues=d.cues||[];budgets=d.budgets||[];total=d.total||slides.length;var st=document.createElement("style");st.textContent=d.css||"";document.head.appendChild(st);q("ptitle").textContent=d.title||"";buildThumbs()}else if(d.__dshPpt==="state")renderState(d);else if(d.__dshPpt==="close")window.close()}window.addEventListener("message",function(e){handleMsg(e.data)});if(bc)bc.onmessage=function(e){handleMsg(e.data)};window.addEventListener("resize",fit);window.addEventListener("beforeunload",function(){post({__dshPpt:"cmd",kind:"closed"})});q("pv-cur").addEventListener("mousemove",function(e){if(!laserOn)return;var r=this.getBoundingClientRect(),nx=(e.clientX-r.left)/Math.max(1,r.width),ny=(e.clientY-r.top)/Math.max(1,r.height),d=q("pv-laser-preview");d.style.display="block";d.style.left=(nx*100)+"%";d.style.top=(ny*100)+"%";post({__dshPpt:"cmd",kind:"laser",active:true,x:nx,y:ny})});document.addEventListener("keydown",function(e){var k=e.key,l=k.toLowerCase();if(k==="ArrowRight"||k===" "){e.preventDefault();post({__dshPpt:"cmd",kind:"go",delta:1})}else if(k==="ArrowLeft"){e.preventDefault();post({__dshPpt:"cmd",kind:"go",delta:-1})}else if(k==="Escape"){post({__dshPpt:"cmd",kind:"end"});window.close()}else if(l==="p")togglePause();else if(l==="t")resetTimer();else if(l==="l")toggleLaser();else if(k==="+"||k==="="){notesSize=Math.min(38,notesSize+2);applyNotesSize()}else if(k==="-"){notesSize=Math.max(12,notesSize-2);applyNotesSize()}else if(l==="b")post({__dshPpt:"cmd",kind:"blank",color:curBlank==="black"?null:"black"});else if(l==="w")post({__dshPpt:"cmd",kind:"blank",color:curBlank==="white"?null:"white"})});q("prev").addEventListener("click",function(){post({__dshPpt:"cmd",kind:"go",delta:-1})});q("next").addEventListener("click",function(){post({__dshPpt:"cmd",kind:"go",delta:1})});q("pause").addEventListener("click",togglePause);q("reset").addEventListener("click",resetTimer);q("font-plus").addEventListener("click",function(){notesSize=Math.min(38,notesSize+2);applyNotesSize()});q("font-minus").addEventListener("click",function(){notesSize=Math.max(12,notesSize-2);applyNotesSize()});q("laser-btn").addEventListener("click",toggleLaser);q("pv-black").addEventListener("click",function(){post({__dshPpt:"cmd",kind:"blank",color:curBlank==="black"?null:"black"})});q("pv-white").addEventListener("click",function(){post({__dshPpt:"cmd",kind:"blank",color:curBlank==="white"?null:"white"})});q("end").addEventListener("click",function(){post({__dshPpt:"cmd",kind:"end"});window.close()});applyNotesSize();tick();function ready(){if(initialized)return;post({__dshPpt:"ready"});if(++readyTries<6)setTimeout(ready,400)}setTimeout(ready,80);`
+    const js = `var total=0,index=0,elapsed=0,started=Date.now(),paused=false,notesSize=20,slides=[],cues=[],budgets=[],targetSecs=${targetSecs},curBlank=null,laserOn=false,initialized=false,readyTries=0,bc=null;try{if(typeof BroadcastChannel==="function"&&${JSON.stringify(channelName)})bc=new BroadcastChannel(${JSON.stringify(channelName)})}catch(_){}function q(i){return document.getElementById(i)}function post(m){try{if(window.opener&&!window.opener.closed){window.opener.postMessage(m,"*");return}}catch(_){}try{if(bc)bc.postMessage(m)}catch(_){}}function fmt(ms,sg){var neg=ms<0,s=Math.floor(Math.abs(ms)/1000),m=Math.floor(s/60);s%=60;var h=Math.floor(m/60);m%=60;return(neg&&sg?"-":"")+(h>0?(h<10?"0":"")+h+":":"")+(m<10?"0":"")+m+":"+(s<10?"0":"")+s}function clock(){var d=new Date();return("0"+d.getHours()).slice(-2)+":"+("0"+d.getMinutes()).slice(-2)+":"+("0"+d.getSeconds()).slice(-2)}function tick(){if(!paused)elapsed=Date.now()-started;q("ptimer").textContent=fmt(elapsed,false);var r=targetSecs*1000-elapsed,pe=q("ppace");pe.textContent=fmt(r,true);pe.classList.toggle("is-warn",r>0&&r<60000);pe.classList.toggle("is-over",r<=0);q("pclock").textContent=clock();if(window.requestAnimationFrame)requestAnimationFrame(tick);else setTimeout(tick,250)}function fitBox(b){var rw=b.clientWidth||320,rh=b.clientHeight||180,vw=window.innerWidth||1280,vh=window.innerHeight||720,s=Math.min(rw/vw,rh/vh);b.style.setProperty("--pv-scale",String(s));b.style.setProperty("--pv-x",(rw-vw*s)/2+"px");b.style.setProperty("--pv-y",(rh-vh*s)/2+"px")}function fit(){fitBox(q("pv-cur"));fitBox(q("pv-next"));var th=q("thumbs").children;for(var i=0;i<th.length;i++)fitBox(th[i])}function setSlide(b,h){var d=b.id==="pv-cur"?q("pv-laser-preview"):null;b.innerHTML="";var f=document.createElement("div");f.className="pv-slide";f.innerHTML=h;b.appendChild(f);if(d)b.appendChild(d)}function buildThumbs(){var b=q("thumbs");b.innerHTML="";slides.forEach(function(h,i){var t=document.createElement("div");t.className="thumb";var f=document.createElement("div");f.className="pv-slide";f.innerHTML=h;t.appendChild(f);t.addEventListener("click",function(){post({__dshPpt:"cmd",kind:"go",index:i})});b.appendChild(t)});fit()}function renderState(st){index=st.index;total=st.total||total;q("pcounter").textContent=(index+1)+" / "+total;setSlide(q("pv-cur"),slides[index]||"");setSlide(q("pv-next"),slides[(index+1)%total]||"");var hasNotes=Boolean(st.notes&&st.notes.trim()),cue=st.cue||cues[index]||"";q("pcue-badge").style.display=(!hasNotes&&cue)?"inline-block":"none";var b=st.budget||budgets[index],be=q("pslide-budget");if(b&&be){var txt=${JSON.stringify(L.paceBudgetLabel || 'Budget')}+" "+fmt((b.seconds||0)*1000,false);if(b.status==="over-budget")txt+=" · "+${JSON.stringify(L.paceOverLabel || 'Over')};else if(b.status==="under-budget")txt+=" · "+${JSON.stringify(L.paceShortLabel || 'Short')};be.textContent=txt;be.classList.toggle("is-over",b.status==="over-budget");be.classList.toggle("is-short",b.status==="under-budget");be.style.display="inline-block"}else if(be)be.style.display="none";q("pnotes").textContent=hasNotes?st.notes:(cue||${JSON.stringify(L.noNotes || 'No notes')});q("pprog").style.width=((index+1)/Math.max(1,total)*100)+"%";curBlank=st.blank||null;q("pv-black").setAttribute("aria-pressed",curBlank==="black"?"true":"false");q("pv-white").setAttribute("aria-pressed",curBlank==="white"?"true":"false");q("pv-black").textContent=curBlank==="black"?${JSON.stringify(L.unblack || 'Unblack')}:${JSON.stringify(L.black || 'Black')};q("pv-white").textContent=curBlank==="white"?${JSON.stringify(L.unwhite || 'Unwhite')}:${JSON.stringify(L.white || 'White')};if(typeof st.laser==="boolean"){laserOn=st.laser;syncLaserUi()}var th=q("thumbs").children;for(var i=0;i<th.length;i++)th[i].classList.toggle("is-current",i===index);fit()}function syncLaserUi(){q("laser-btn").setAttribute("aria-pressed",laserOn?"true":"false");q("pv-cur").classList.toggle("laser-on",laserOn);if(!laserOn)q("pv-laser-preview").style.display="none"}function toggleLaser(){laserOn=!laserOn;syncLaserUi();post({__dshPpt:"cmd",kind:"laser",active:laserOn,x:0.5,y:0.5})}function togglePause(){paused=!paused;if(!paused)started=Date.now()-elapsed;var b=q("pause");b.setAttribute("aria-pressed",paused?"true":"false");b.textContent=paused?${JSON.stringify(L.resume || 'Resume')}:${JSON.stringify(L.pause || 'Pause')}}function resetTimer(){started=Date.now();elapsed=0}function applyNotesSize(){document.documentElement.style.setProperty("--notes-size",notesSize+"px")}function handleMsg(d){if(!d)return;if(d.__dshPpt==="init"&&!initialized){initialized=true;slides=d.slides||[];cues=d.cues||[];budgets=d.budgets||[];total=d.total||slides.length;var st=document.createElement("style");st.textContent=d.css||"";document.head.appendChild(st);q("ptitle").textContent=d.title||"";buildThumbs()}else if(d.__dshPpt==="state")renderState(d);else if(d.__dshPpt==="close")window.close()}window.addEventListener("message",function(e){if(window.opener&&e.source===window.opener)handleMsg(e.data)});if(bc)bc.onmessage=function(e){handleMsg(e.data)};window.addEventListener("resize",fit);window.addEventListener("beforeunload",function(){post({__dshPpt:"cmd",kind:"closed"})});q("pv-cur").addEventListener("mousemove",function(e){if(!laserOn)return;var r=this.getBoundingClientRect(),nx=(e.clientX-r.left)/Math.max(1,r.width),ny=(e.clientY-r.top)/Math.max(1,r.height),d=q("pv-laser-preview");d.style.display="block";d.style.left=(nx*100)+"%";d.style.top=(ny*100)+"%";post({__dshPpt:"cmd",kind:"laser",active:true,x:nx,y:ny})});document.addEventListener("keydown",function(e){var k=e.key,l=k.toLowerCase();if(k==="ArrowRight"||k===" "){e.preventDefault();post({__dshPpt:"cmd",kind:"go",delta:1})}else if(k==="ArrowLeft"){e.preventDefault();post({__dshPpt:"cmd",kind:"go",delta:-1})}else if(k==="Escape"){post({__dshPpt:"cmd",kind:"end"});window.close()}else if(l==="p")togglePause();else if(l==="t")resetTimer();else if(l==="l")toggleLaser();else if(k==="+"||k==="="){notesSize=Math.min(38,notesSize+2);applyNotesSize()}else if(k==="-"){notesSize=Math.max(12,notesSize-2);applyNotesSize()}else if(l==="b")post({__dshPpt:"cmd",kind:"blank",color:curBlank==="black"?null:"black"});else if(l==="w")post({__dshPpt:"cmd",kind:"blank",color:curBlank==="white"?null:"white"})});q("prev").addEventListener("click",function(){post({__dshPpt:"cmd",kind:"go",delta:-1})});q("next").addEventListener("click",function(){post({__dshPpt:"cmd",kind:"go",delta:1})});q("pause").addEventListener("click",togglePause);q("reset").addEventListener("click",resetTimer);q("font-plus").addEventListener("click",function(){notesSize=Math.min(38,notesSize+2);applyNotesSize()});q("font-minus").addEventListener("click",function(){notesSize=Math.max(12,notesSize-2);applyNotesSize()});q("laser-btn").addEventListener("click",toggleLaser);q("pv-black").addEventListener("click",function(){post({__dshPpt:"cmd",kind:"blank",color:curBlank==="black"?null:"black"})});q("pv-white").addEventListener("click",function(){post({__dshPpt:"cmd",kind:"blank",color:curBlank==="white"?null:"white"})});q("end").addEventListener("click",function(){post({__dshPpt:"cmd",kind:"end"});window.close()});applyNotesSize();tick();function ready(){if(initialized)return;post({__dshPpt:"ready"});if(++readyTries<6)setTimeout(ready,400)}setTimeout(ready,80);`
     return `<!DOCTYPE html><html><head><meta charset="UTF-8"><title>${esc(cfg?.title || '')} · ${esc(L.presenterTitle || 'Presenter Console')}</title><style>${css}</style></head><body><header><div id="ptitle"></div><div id="pcounter"></div><div id="pclock"></div></header><main><div class="col"><div class="card"><div class="lbl-row"><span class="lbl">${esc(L.currentSlide || 'CURRENT')}</span></div><div class="pv" id="pv-cur"><div id="pv-laser-preview"></div></div></div><div class="card"><div class="lbl">${esc(L.nextSlide || 'NEXT')}</div><div class="pv" id="pv-next"></div></div><div class="card"><div class="lbl">SLIDES</div><div id="thumbs"></div></div></div><div class="col"><div class="card card-notes"><div class="lbl-row"><span class="lbl">${esc(L.teleprompter || 'TELEPROMPTER')}</span><span style="display:flex;gap:6px;align-items:center"><span id="pslide-budget" class="cue-badge" style="display:none"></span><span id="pcue-badge" class="cue-badge" style="display:none">${esc(L.autoCueBadge || 'Auto cue')}</span></span></div><div id="pnotes"></div></div></div></main><footer><button id="prev">◀</button><button id="next">▶</button><button id="pause" aria-pressed="false">${esc(L.pause || 'Pause')}</button><button id="reset">${esc(L.reset || 'Reset')}</button><button id="font-minus">A−</button><button id="font-plus">A+</button><button id="laser-btn" aria-pressed="false">${esc(L.laser || 'Laser (L)')}</button><button id="pv-black">${esc(L.black || 'Black')}</button><button id="pv-white">${esc(L.white || 'White')}</button><button id="end">${esc(L.endShow || 'End')}</button><div class="timers"><div class="timer-box"><span class="timer-lbl">${esc(L.elapsed || 'Elapsed')}</span><span id="ptimer">00:00</span></div><div class="timer-box"><span class="timer-lbl">${esc(L.remaining || 'Remaining')}</span><span id="ppace">05:00</span></div></div><div class="bar"><div id="pprog"></div></div><div class="hint">${esc(L.hint || '')}</div></footer><scr` + `ipt>${js}</scr` + `ipt></body></html>`
   }
 
   function closeConsole() {
-    if (consoleOpen()) { try { consoleWin.postMessage({ __dshPpt: 'close' }, '*'); consoleWin.close() } catch (_) {} }
-    broadcast({ __dshPpt: 'close' }); document.body.classList.remove('presenting', 'blank-black', 'blank-white'); consoleInitSent = false
+    if (!consoleWin) return
+    const win = consoleWin
+    broadcast({ __dshPpt: 'close' })
+    consoleWin = null
+    try { win.close() } catch (_) {}
+    applyLaser(false)
+    document.body.classList.remove('presenting', 'blank-black', 'blank-white', 'laser-active')
+    consoleInitSent = false
   }
   function openConsole() {
     if (consoleOpen()) { try { consoleWin.focus() } catch (_) {} return }
     consoleInitSent = false; const html = presenterConsoleHtml()
-    consoleWin = window.open('', 'dsh-ppt-presenter', 'width=1120,height=760')
-    if (!consoleWin) { try { consoleWin = window.open(URL.createObjectURL(new Blob([html], { type: 'text/html' })), 'dsh-ppt-presenter', 'width=1120,height=760') } catch (_) {} }
+    consoleWin = window.open('', channelName, 'width=1120,height=760')
+    if (!consoleWin) { try { consoleWin = window.open(URL.createObjectURL(new Blob([html], { type: 'text/html' })), channelName, 'width=1120,height=760') } catch (_) {} }
     else { try { consoleWin.document.open(); consoleWin.document.write(html); consoleWin.document.close() } catch (_) {} }
     if (!consoleWin) { showToast(L.popupBlocked, 2600); return }
     document.body.classList.add('presenting')
-    setTimeout(() => { if (!consoleInitSent) { consoleInitSent = true; sendConsoleInit(); sendConsoleState() } }, 120)
+    const opened = consoleWin
+    setTimeout(() => {
+      if (opened === consoleWin && consoleOpen() && !consoleInitSent) {
+        consoleInitSent = true; sendConsoleInit(); sendConsoleState()
+      }
+    }, 120)
   }
   function handleConsoleCommand(data) {
-    if (!data || typeof data !== 'object') return
-    if (data.__dshPpt === 'ready') { if (!consoleInitSent) { consoleInitSent = true; sendConsoleInit() } sendConsoleState(); return }
+    if (!consoleWin || !data || typeof data !== 'object') return
+    // A slow popup can miss the fallback message before its listener is installed.
+    if (data.__dshPpt === 'ready') { consoleInitSent = true; sendConsoleInit(); sendConsoleState(); return }
     if (data.__dshPpt !== 'cmd') return
     if (data.kind === 'end' || data.kind === 'closed') { closeConsole(); return }
-    if (data.kind === 'go') { document.body.classList.remove('blank-black', 'blank-white'); go(typeof data.index === 'number' ? data.index : current() + (data.delta || 0)); sendConsoleState() }
+    if (data.kind === 'go') {
+      const target = Number.isInteger(data.index) ? data.index : current() + data.delta
+      if (Number.isInteger(target) && target >= -1 && target <= total) go(target)
+    }
     else if (data.kind === 'blank') { document.body.classList.remove('blank-black', 'blank-white'); if (data.color === 'black' || data.color === 'white') document.body.classList.add('blank-' + data.color); sendConsoleState() }
     else if (data.kind === 'laser') applyLaser(data.active, data.x, data.y)
   }
@@ -830,6 +908,9 @@ function initDelivery(go, setOverview, current, total, cfg) {
     const t = event.target, l = String(event.key || '').toLowerCase(), dataPanel = $('data-panel')
     if ((event.ctrlKey || event.metaKey) && l === 'k') { event.preventDefault(); openJumpModal(); return }
     if (event.ctrlKey || event.metaKey || event.altKey) return
+    if (l === 'escape' && commentsDrawer && !commentsDrawer.hidden && commentsDrawer.contains(t)) {
+      event.preventDefault(); toggleCommentsDrawer(false); commentsBtn?.focus(); return
+    }
     if (t && (['INPUT', 'SELECT', 'TEXTAREA'].includes(t.tagName) || t.isContentEditable === true)) return
     if (panel.open || jumpDialog?.open || (dataPanel && dataPanel.open)) return
     if (l === 'l') { event.preventDefault(); laserActive = !laserActive; applyLaser(laserActive, 0.5, 0.5); document.body.classList.toggle('laser-active', laserActive); sendConsoleState(); showToast(laserActive ? L.laserOn : L.laserOff) }
@@ -857,13 +938,14 @@ function initDelivery(go, setOverview, current, total, cfg) {
   }, { passive: true })
   document.addEventListener('mouseleave', () => document.body.classList.remove('dsh-chrome-top', 'dsh-chrome-bottom'))
 
-  return idx => {
+  const sync = idx => {
     number.value = String(idx + 1); previous.disabled = idx === 0; next.disabled = idx === total - 1
     if (consoleOpen()) sendConsoleState(idx)
-    if (drawActive || strokesBySlide.has(idx)) redrawCanvas(idx)
+    if (drawActive || strokesBySlide.size) redrawCanvas(idx)
     if (tourActive) updateSubtitleBar(idx)
     if (commentsDrawer && !commentsDrawer.hidden) updateCommentsContext(idx)
   }
+  return Object.assign(sync, { consoleOpen, closeConsole })
 }
 
 const DELIVERY_CSS = `#hud{opacity:0;transform:translateY(8px);pointer-events:none;transition:opacity .22s ease,transform .22s ease}#hud button:disabled{opacity:.4;cursor:default}#page-number{width:56px;padding:7px;border:1px solid var(--muted);border-radius:8px;background:var(--panel);color:var(--fg);font:inherit}

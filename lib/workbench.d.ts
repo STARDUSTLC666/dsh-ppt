@@ -33,9 +33,10 @@ export declare class PptWorkbench {
     private readonly renders;
     constructor(options?: Options);
     private decksDir;
-    private tombstone;
+    private tombstones;
     private collectProjectArtifacts;
     private trashTargets;
+    private trashProjects;
     private catalog;
     private recentProjects;
     /** Recording a completed tool never turns a successful generation into an error. */
@@ -44,6 +45,7 @@ export declare class PptWorkbench {
     private project;
     private view;
     private revision;
+    private catalogSelection;
     private themeId;
     private themeOrAuto;
     private brandPatch;

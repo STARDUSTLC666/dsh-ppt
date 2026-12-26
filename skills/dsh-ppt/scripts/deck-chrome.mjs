@@ -488,7 +488,7 @@ export function ooxmlRichParagraph(textOrRuns, options = {}) {
     const runSize = run.sizePt ? Math.round(run.sizePt * 100) : sz
     const effSpc = run.spcEm ? Math.round(spc + run.spcEm * (run.sizePt ?? sizePt) * 100) : spc
     const isMathNonCjk = Boolean(run.math && !/[\u2E80-\u9FFF\uF900-\uFAFF\uFF00-\uFFEF]/.test(run.text))
-    const runLatin = isMathNonCjk ? 'Georgia' : latinFont
+    const runLatin = isMathNonCjk ? pptxFontName('Georgia, Liberation Serif, serif') : latinFont
     const hlXml = run.code && codeHighlight ? '<a:highlight><a:srgbClr val="' + hex6(codeHighlight) + '"/></a:highlight>' : ''
     return '<a:r><a:rPr lang="' + (isMathNonCjk ? 'en-US' : lang) + '" sz="' + runSize + '" b="' + (runBold ? 1 : 0) + '"' +
       (runItalic ? ' i="1"' : '') + (run.baseline ? ' baseline="' + Math.round(run.baseline) + '"' : '') +

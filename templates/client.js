@@ -53,7 +53,7 @@ window.__ModuleLoader__.load({ id: 'dsh-ppt', factory: require => {
     "下载最新 PPTX": "Download latest PPTX", "下载成品包 ZIP": "Download delivery ZIP",
     "成品包包含 PPTX、HTML 和工程文件。请先保存修改，再下载最新版本。": "The bundle includes the PPTX, HTML and project file. Save your edits before downloading the latest version.",
     "下载 HTML": "Download HTML", "备份工程": "Back up project",
-    "快捷键：Ctrl/⌘+S 保存 · Esc 取消或返回 · Alt+←/→ 切换页面": "Shortcuts: Ctrl/⌘+S save · Esc cancel or go back · Alt+←/→ switch slides",
+    "快捷键：Ctrl/⌘+S 保存 · Ctrl/⌘+Shift+S 另存副本 · Esc 取消或返回 · Alt+←/→ 切换页面": "Shortcuts: Ctrl/⌘+S save · Ctrl/⌘+Shift+S save a copy · Esc cancel or go back · Alt+←/→ switch slides",
     "未保存": "Unsaved", "有未保存修改，确定取消吗？": "Discard unsaved changes?", "已取消未保存的修改。": "Unsaved changes discarded.",
     "有未保存修改，离开页面会丢失。": "You have unsaved changes that will be lost.", "重试": "Retry",
     "复制示例": "Copy example", "已复制示例": "Example copied", "演示文稿": "Presentations",
@@ -145,6 +145,17 @@ window.__ModuleLoader__.load({ id: 'dsh-ppt', factory: require => {
     link.href = href; link.download = download; link.hidden = true;
     document.body.append(link); link.click(); link.remove();
   }
+  // A project id identifies a path. A replacement can reuse both the path and revision.
+  function projectVersion(row) {
+    return { id: row.id, expectedRevision: row.revision, expectedJsonSha256: row.jsonSha256,
+      expectedDeckId: row.jsonSha256 ? undefined : row.deckId };
+  }
+  function catalogVersion(row) {
+    return { ...projectVersion(row), expectedDeckId: row.deckId, expectedUpdatedAt: row.jsonSha256 ? undefined : row.updatedAt };
+  }
+  function downloadVersion(row) {
+    return { id: row.id, revision: row.revision ?? 0, ...(row.jsonSha256 ? { jsonSha256: row.jsonSha256 } : row.deckId ? { deckId: row.deckId } : {}) };
+  }
   function buildDownloadUrl(params) {
     const url = new URL('api/dsh-ppt/download', document.baseURI);
     for (const [k, v] of Object.entries(params)) url.searchParams.set(k, String(v));
@@ -203,13 +214,14 @@ window.__ModuleLoader__.load({ id: 'dsh-ppt', factory: require => {
       function fieldOfEditable(n){if(!n)return '';if(n.matches('.subtitle,.quote-attr'))return 'subtitle';if(n.matches('.kicker'))return 'kicker';if(n.matches('.slide-takeaway'))return 'takeaway';if(n.matches('.slide-source'))return 'source';return 'title';}
       document.addEventListener('keydown',function(e){
         if(e.target.closest('#data-panel'))return;
+        if(e.isComposing || e.keyCode===229){e.stopImmediatePropagation();return}
         if(e.target && e.target.isContentEditable){
           if(e.key==='Escape'){e.preventDefault();e.stopImmediatePropagation();e.target.dataset.dshCancel='1';e.target.innerText=e.target.dataset.dshRawOrig||e.target.dataset.dshOrig||'';e.target.blur();return}
           if(e.key==='Enter' && !e.shiftKey){e.preventDefault();e.stopImmediatePropagation();e.target.blur();return}
           e.stopImmediatePropagation();return;
         }
         var mod=e.ctrlKey||e.metaKey;
-        if(mod&&(e.key==='s'||e.key==='S')){e.preventDefault();e.stopImmediatePropagation();parent.postMessage({type:'dsh-ppt-shortcut',nonce:nonce,key:'save'},'*');return}
+        if(mod&&(e.key==='s'||e.key==='S')){e.preventDefault();e.stopImmediatePropagation();parent.postMessage({type:'dsh-ppt-shortcut',nonce:nonce,key:e.shiftKey?'saveAs':'save'},'*');return}
         if(e.key==='Escape'){e.preventDefault();e.stopImmediatePropagation();parent.postMessage({type:'dsh-ppt-shortcut',nonce:nonce,key:'escape'},'*');return}
         if(e.altKey&&(e.key==='ArrowLeft'||e.key==='ArrowRight')){e.preventDefault();e.stopImmediatePropagation();parent.postMessage({type:'dsh-ppt-shortcut',nonce:nonce,key:e.key==='ArrowLeft'?'prev':'next'},'*');return}
         e.stopImmediatePropagation();if(e.key!=='Tab')e.preventDefault()
@@ -224,6 +236,7 @@ window.__ModuleLoader__.load({ id: 'dsh-ppt', factory: require => {
         if(!n||n.isContentEditable||isSubKicker(n))return;
         e.preventDefault();e.stopImmediatePropagation();
         const field=fieldOfEditable(n);
+        const sourcePage=Number(n.closest('.slide-frame')?.dataset?.frame);
         const isQuoteAttr=n.matches('.quote-attr');
         const rawOrig=n.innerText;
         const orig=isQuoteAttr?String(rawOrig||'').replace(/^[\u2014\u2013-]+\\s*/,''):rawOrig;
@@ -243,7 +256,7 @@ window.__ModuleLoader__.load({ id: 'dsh-ppt', factory: require => {
           if(!cancelled && next && next!==cleanOrig){
             lastInlineNode=n;lastInlineRaw=rawOrig;
             if(isQuoteAttr)n.innerText='\u2014\u2014 '+next;
-            parent.postMessage({type:'dsh-ppt-inline-edit',nonce:nonce,field:field,value:next},'*');
+            parent.postMessage({type:'dsh-ppt-inline-edit',nonce:nonce,field:field,value:next,sourcePage:sourcePage},'*');
           } else n.innerText=rawOrig;
         }
         n.addEventListener('blur',finish);
@@ -301,7 +314,7 @@ window.__ModuleLoader__.load({ id: 'dsh-ppt', factory: require => {
     const statusName = v => ({ ready: L('等待下一步', 'Ready'), busy: L('正在调用模型', 'Calling model'), paused: L('已暂停', 'Paused'), complete: L('已结束', 'Finished') })[v] || v;
     const kindName = v => ({ expression: L('表达建议', 'Expression'), storyline: L('叙事与结论标题', 'Storyline & action title'), logic: L('逻辑问题', 'Logic'), evidence: L('证据缺口', 'Missing evidence') })[v] || v;
     const accept = v => { if (alive.current) { runRef.current = v; setRun(v); } };
-    const request = (op, data = {}, signal) => action({ operation: 'coach-' + op, id: current.current.project.id, expectedRevision: current.current.project.revision, ...data }, signal);
+    const request = (op, data = {}, signal) => action({ operation: 'coach-' + op, ...projectVersion(current.current.project), ...data }, signal);
     const refresh = async signal => { const v = await request('list', {}, signal); if (alive.current) setHistory(v.runs); };
     useEffect(() => {
       alive.current = true;
@@ -370,7 +383,7 @@ window.__ModuleLoader__.load({ id: 'dsh-ppt', factory: require => {
     const finish = () => task(async signal => { accept((await request('finish', { runId: run.id }, signal)).run); await refresh(signal); });
     const openReport = id => canLeave() && task(async signal => { const v = (await request('get', { runId: id }, signal)).run; accept(v); setMode(v.mode); setAnswer(v.questions.at(-1)?.answer || ''); setPatches([]); setBackups([]); });
     const removeReport = () => window.confirm(L('删除这次本地演练记录？幻灯片成品不受影响。', 'Delete this local rehearsal record? Presentation files are kept.')) && task(async signal => { await request('delete', { runId: run.id }, signal); accept(null); await refresh(signal); });
-    const exportReport = () => triggerAnchor(buildDownloadUrl({ id: project.id, kind: 'coaching', revision: project.revision, run: run.id }).href);
+    const exportReport = () => triggerAnchor(buildDownloadUrl({ ...downloadVersion(project), kind: 'coaching', run: run.id }).href);
     const applySelected = () => !current.current.blocked && !stale && task(async signal => { const v = await request('apply', { runId: run.id, confirmed: true, selected: patches, backup: backups }, signal); if (alive.current) onAdopt(v.project); });
     async function uploadMaterial(event) {
       const file = event.target.files?.[0]; event.target.value = '';
@@ -463,7 +476,7 @@ window.__ModuleLoader__.load({ id: 'dsh-ppt', factory: require => {
     __stardustUpdatesGuard(React, "dsh-ppt.visual", { busy: busy || loading });
     const active = useRef(null), alive = useRef(true), current = useRef(null), runRef = useRef(null), progressVersion = useRef(0), routeInitialized = useRef(false);
     current.current = { project, selected, blocked }; runRef.current = run;
-    const request = (op, data = {}, signal) => action({ operation: 'visual-' + op, id: current.current.project.id, expectedRevision: current.current.project.revision, ...data }, signal);
+    const request = (op, data = {}, signal) => action({ operation: 'visual-' + op, ...projectVersion(current.current.project), ...data }, signal);
     const accept = v => { if (alive.current) { progressVersion.current++; runRef.current = v; setRun(v); } };
     const phaseName = v => ({ render: L('正在渲染实际 PPTX', 'Rendering the actual PPTX'), inspect: L('正在看图检查', 'Inspecting rendered slides'), repair: L('正在生成排版副本', 'Creating a formatting copy'), done: L('检查已结束', 'Review finished') })[v] || v;
     const failureText = v => { const s = v.lastIndexOf(' / '); return s < 0 ? v : L(v.slice(0, s), v.slice(s + 3)); };
@@ -514,7 +527,7 @@ window.__ModuleLoader__.load({ id: 'dsh-ppt', factory: require => {
     const open = id => task(async signal => { const v = (await request('get', { runId: id }, signal)).run; accept(v); setCompare(v.rounds.at(-1)?.rendered ? v.rounds.at(-1).ids[0] : ''); });
     const adopt = () => !blocked && run?.canAdopt && task(async signal => { const v = await request('adopt', { runId: run.id, confirmed: true }, signal); if (alive.current) onAdopt(v.project); }, true);
     const remove = () => window.confirm(L('删除这次检查记录和预览图片？生成的 PPT 副本会保留。', 'Delete this review and its preview images? Presentation copies are kept.')) && task(async signal => { await request('delete', { runId: run.id }, signal); accept(null); setPictures({}); setCompare(''); await refresh(signal); });
-    const download = () => triggerAnchor(buildDownloadUrl({ id: project.id, kind: 'visual', revision: project.revision, run: run.id }).href);
+    const download = () => triggerAnchor(buildDownloadUrl({ ...downloadVersion(project), kind: 'visual', run: run.id }).href);
     useEffect(() => {
       if (!compare || !run) return;
       const abort = new AbortController(), last = run.rounds.length - 1;
@@ -603,8 +616,8 @@ window.__ModuleLoader__.load({ id: 'dsh-ppt', factory: require => {
       catch (reason) { if (alive.current && !c.signal.aborted) setError(reason.message || L('操作失败', 'Operation failed')); }
       finally { pending.current = null; guard.current = false; if (alive.current) { setBusy(false); onBusy(false); } }
     }
-    const inspect = () => { const sent = signature; return task(async signal => { const v = await action({ operation: 'data-preview', id: project.id, expectedRevision: project.revision, ...body }, signal); if (alive.current && latest.current === sent) setPreview({ ...v, signature: sent }); }); };
-    const apply = () => preview && preview.signature === signature && (() => { const sent = signature; return task(async signal => { const v = await action({ operation: 'data-apply', id: project.id, expectedRevision: project.revision, ...body, confirmed: true, previewToken: preview.token, saveAs }, signal); if (alive.current && latest.current === sent) { onDirty(false); onAdopt(v.project); } }); })();
+    const inspect = () => { const sent = signature; return task(async signal => { const v = await action({ operation: 'data-preview', ...projectVersion(project), ...body }, signal); if (alive.current && latest.current === sent) setPreview({ ...v, signature: sent }); }); };
+    const apply = () => preview && preview.signature === signature && (() => { const sent = signature; return task(async signal => { const v = await action({ operation: 'data-apply', ...projectVersion(project), ...body, confirmed: true, previewToken: preview.token, saveAs }, signal); if (alive.current && latest.current === sent) { onDirty(false); onAdopt(v.project); } }); })();
     async function importSource(event) {
       const file = event.target.files?.[0]; event.target.value = '';
       if (!file) return;
@@ -693,16 +706,29 @@ window.__ModuleLoader__.load({ id: 'dsh-ppt', factory: require => {
       if (!next.render && (mode === 'pptx' || mode === 'split')) setMode('html');
     }
     async function perform(work, success, label = t("正在处理，请稍候…")) {
+      // The disabled state is rendered asynchronously. Two events in one turn
+      // must not send two writes with the same revision.
+      if (!alive.current || busy || operations.current.size) return;
       setBusy(true); setJob(label); setError(''); setMessage(''); setConflict(false);
       const controller = new AbortController(); operations.current.add(controller);
-      try { const result = await work(controller.signal); if (alive.current && success) success(result); return result; }
-      catch (e) { if (alive.current) { setError(e.message || t("操作失败")); setConflict(e.status === 409); } }
-      finally { operations.current.delete(controller); if (alive.current) setBusy(false); }
+      try {
+        const result = await work(controller.signal);
+        if (!alive.current || controller.signal.aborted) return;
+        success?.(result);
+        return result;
+      }
+      catch (e) {
+        if (alive.current && !controller.signal.aborted) {
+          if (e.status === 409 && !project && (removeTarget || batchDialog)) resetCatalogConfirmation();
+          setError(e.message || t("操作失败")); setConflict(e.status === 409);
+        }
+      }
+      finally { operations.current.delete(controller); if (alive.current && !controller.signal.aborted) setBusy(false); }
     }
     // Separate list failures from editor errors. A late focus/poll response
     // must never overwrite a newer explicit refresh or a catalog mutation.
     const [listError, setListError] = useState('');
-    const listRequest = useRef(null);
+    const listRequest = useRef(null), inspection = useRef(null);
     function acceptProjects(rows) {
       listRequest.current?.abort();
       listRequest.current = null;
@@ -732,7 +758,7 @@ window.__ModuleLoader__.load({ id: 'dsh-ppt', factory: require => {
     useEffect(() => {
       alive.current = true;
       refreshList();
-      return () => { alive.current = false; listRequest.current?.abort(); imageLoader.current.cancel(); for (const op of operations.current) op.abort(); };
+      return () => { alive.current = false; listRequest.current?.abort(); inspection.current?.abort(); imageLoader.current.cancel(); for (const op of operations.current) op.abort(); };
     }, []);
     useEffect(() => {
       if (project || removeTarget || createOpen || batchDialog) return;
@@ -754,9 +780,22 @@ window.__ModuleLoader__.load({ id: 'dsh-ppt', factory: require => {
         if (type === 'dsh-ppt-shortcut') { handleShortcut(event.data.key); return; }
         if (type === 'dsh-ppt-inline-edit') {
           const field = event.data.field, val = typeof event.data.value === 'string' ? event.data.value.trim() : '';
-          if (!['title', 'subtitle', 'kicker', 'takeaway', 'source'].includes(field) || !val || !project || !slide || busy || dataDirty || imagePending) { frame.current?.contentWindow?.postMessage({ type: 'dsh-ppt-inline-revert', nonce: nonce.current }, '*'); return; }
+          if (!['title', 'subtitle', 'kicker', 'takeaway', 'source'].includes(field) || !val || !project || !slide || busy || operations.current.size || dataDirty || imagePending) { frame.current?.contentWindow?.postMessage({ type: 'dsh-ppt-inline-revert', nonce: nonce.current }, '*'); return; }
+          if (Number.isInteger(event.data.sourcePage) && event.data.sourcePage !== index + 1) {
+            // A blur event from the old preview can arrive after a rail click.
+            frame.current?.contentWindow?.postMessage({ type: 'dsh-ppt-inline-revert', nonce: nonce.current }, '*');
+            setError(pptText('页面已切换，未写入刚才的文字。可复制后回到原页粘贴。', 'The slide changed. Copy this text back to the original slide.') + ' ' + val);
+            return;
+          }
           if (dirty) { setDraft(prev => ({ ...prev, [field]: val })); setActiveTab('content'); setMessage(pptText('已更新草稿内容，按 Ctrl/⌘+S 保存到 HTML 与 PPTX。', 'Draft updated inline. Press Ctrl/⌘+S to save HTML and PPTX.')); }
-          else void perform(signal => action({ operation: 'edit', id: project.id, expectedRevision: project.revision, slide: slide.id, patch: { [field]: val } }, signal), v => { adopt(v.project, slide.id); setMessage(t("已直接编辑文字并同步更新 HTML 与 PPTX。")); }).then(res => { if (!res) frame.current?.contentWindow?.postMessage({ type: 'dsh-ppt-inline-revert', nonce: nonce.current }, '*'); });
+          else void perform(signal => action({ operation: 'edit', ...projectVersion(project), slide: slide.id, patch: { [field]: val } }, signal), v => { adopt(v.project, slide.id); setMessage(t("已直接编辑文字并同步更新 HTML 与 PPTX。")); }).then(res => {
+            if (res || !alive.current || event.data.nonce !== nonce.current) return;
+            // Revert the saved preview but keep the rejected text available for
+            // correction, including when a different writer changed the project.
+            frame.current?.contentWindow?.postMessage({ type: 'dsh-ppt-inline-revert', nonce: nonce.current }, '*');
+            setDraft(prev => ({ ...prev, [field]: val })); setDirty(true);
+            setActiveTab('content'); setEditorMode('studio');
+          });
           return;
         }
         if (type !== 'dsh-ppt-select' || previewEditing.current) return;
@@ -798,13 +837,18 @@ window.__ModuleLoader__.load({ id: 'dsh-ppt', factory: require => {
     useEffect(() => {
       if ((mode !== 'pptx' && mode !== 'split') || !project?.render) return;
       const abort = new AbortController(); setRaster('');
-      action({ operation: 'page', id: project.id, page: index + 1 }, abort.signal).then(v => setRaster(v.data)).catch(e => { if (!abort.signal.aborted) setError(e.message); });
+      action({ operation: 'page', id: project.id, page: index + 1 }, abort.signal).then(v => {
+        if (!abort.signal.aborted) setRaster(v.data);
+      }).catch(e => { if (!abort.signal.aborted) setError(e.message); });
       return () => abort.abort();
-    }, [mode, index, project?.revision]);
+    }, [mode, index, project]);
     function handleShortcut(key) {
       if (key === 'escape' && (document.fullscreenElement || Date.now() - fullscreenBoundary.current.exitedAt < 300)) { if (document.fullscreenElement) void document.exitFullscreen(); return; }
       if (dataDirty) { if (key === 'escape') setActiveTab('data'); return; }
-      if (key === 'save') { if (project && dirty && !busy && !imagePending) save(); return; }
+      if (key === 'save' || key === 'saveAs') {
+        if (project && (dirty || key === 'saveAs') && !busy && !imagePending) save(key === 'saveAs');
+        return;
+      }
       if (key === 'escape') { if (!project || busy) return; requestNavigation({ kind: dirty || imagePending ? 'cancel' : 'back' }); return; }
       if (key === 'prev' || key === 'next') { if (!project || busy || imagePending) return; const next = index + (key === 'next' ? 1 : -1); if (next >= 0 && next < project.slides.length) choose(project.slides[next]); }
     }
@@ -814,7 +858,7 @@ window.__ModuleLoader__.load({ id: 'dsh-ppt', factory: require => {
         const inWorkbench = rootElement.current?.contains(event.target) || event.target === document.body || event.target === document.documentElement;
         if (!inWorkbench || event.isComposing || event.defaultPrevented || (event.key === 'Escape' && event.target?.tagName === 'SELECT')) return;
         const mod = event.ctrlKey || event.metaKey;
-        if (mod && (event.key === 's' || event.key === 'S')) { if (!project) return; event.preventDefault(); handleShortcut('save'); return; }
+        if (mod && (event.key === 's' || event.key === 'S')) { if (!project) return; event.preventDefault(); handleShortcut(event.shiftKey ? 'saveAs' : 'save'); return; }
         if (event.key === 'Escape') { if (!project || busy || imagePending) return; event.preventDefault(); handleShortcut('escape'); return; }
         if (event.altKey && (event.key === 'ArrowLeft' || event.key === 'ArrowRight')) { if (!project || busy || imagePending) return; event.preventDefault(); handleShortcut(event.key === 'ArrowRight' ? 'next' : 'prev'); }
       }
@@ -828,8 +872,9 @@ window.__ModuleLoader__.load({ id: 'dsh-ppt', factory: require => {
       return () => window.removeEventListener('beforeunload', warn);
     }, [dirty, dataDirty]);
     function switchEditorMode(nextMode, targetSlide) {
+      if (targetSlide) choose(targetSlide);
       const applyChange = () => {
-        if (targetSlide) choose(targetSlide);
+        if (!alive.current) return;
         setEditorMode(nextMode);
         if (nextMode === 'studio' && typeof requestAnimationFrame === 'function') {
           requestAnimationFrame(() => { (rootElement.current?.querySelector('.ppt-slide-card[aria-current="true"]') || rootElement.current?.querySelector('.ppt-editor'))?.focus?.({ preventScroll: true }); });
@@ -842,25 +887,56 @@ window.__ModuleLoader__.load({ id: 'dsh-ppt', factory: require => {
     const open = id => perform(async signal => {
       try { return await action({ operation: 'open', id }, signal); }
       catch (err) { if (err.code === 'project_missing' && alive.current) setProjects(cur => cur.filter(r => r.id !== id)); throw err; }
-    }, v => { adopt(v.project); setEditorMode('lightbox'); setMessage(pptText('已打开演示文稿：点击任意 16:9 胶片卡片进入单页精修，或直接拖拽调序。', 'Presentation opened. Click any 16:9 transparency card to edit in Slide Studio, or drag to reorder.')); });
-    function openRemoveDialog(row) {
-      setError(''); setRemoveTrashFailed(false); setRemoveFiles({ loading: true, files: [], keptExtras: [], missing: false }); setRemoveTarget(row);
-      action({ operation: 'inspect-project-files', id: row.id }).then(info => { if (alive.current) setRemoveFiles({ loading: false, files: info.files || [], keptExtras: info.keptExtras || [], missing: Boolean(info.missing) }); }).catch(() => { if (alive.current) setRemoveFiles({ loading: false, files: [], keptExtras: [], missing: false }); });
+    }, v => {
+      if (project?.id === id) { adopt(v.project, selected); return; }
+      adopt(v.project); setEditorMode('lightbox'); setMessage(pptText('已打开演示文稿：点击任意 16:9 胶片卡片进入单页精修，或直接拖拽调序。', 'Presentation opened. Click any 16:9 transparency card to edit in Slide Studio, or drag to reorder.')); });
+    function stopInspection() {
+      inspection.current?.abort();
+      inspection.current = null;
     }
-    const closeRemoveDialog = () => { setRemoveTarget(null); setRemoveFiles(null); setRemoveTrashFailed(false); setError(''); };
-    const removeFromProjectList = target => perform(signal => action({ operation: 'remove-project', id: target.id }, signal), v => { acceptProjects(v.projects); setSelectedIds(prev => prev.filter(id => id !== target.id)); closeRemoveDialog(); setMessage(pptText('已移出列表（本地文件已保留）。可在对话中运行 ppt_check 重新加入。', 'Removed from the list (local files kept). Run ppt_check in chat to add it back.')); });
-    const trashProjectFiles = target => { setRemoveTrashFailed(false); return perform(async signal => { try { return await action({ operation: 'trash-project', id: target.id, confirmed: true }, signal); } catch (e) { if (alive.current) setRemoveTrashFailed(true); throw e; } }, v => { acceptProjects(v.projects); setSelectedIds(prev => prev.filter(id => id !== target.id)); closeRemoveDialog(); const c = Array.isArray(v.trashedFiles) ? v.trashedFiles.length : 0; setMessage(c > 0 ? pptText('已将 ' + c + ' 个工程文件移入系统回收站并从列表移除，误删可在系统回收站还原。', 'Moved ' + c + ' project file(s) to the system Recycle Bin and removed from the list.') : pptText('原工程文件已不存在，已清理此列表记录。', 'Source files were already missing; removed the stale entry from the list.')); }, pptText('正在将工程文件移入系统回收站…', 'Moving project files to the Recycle Bin…')); };
+    function resetCatalogConfirmation() {
+      stopInspection();
+      setRemoveTarget(null); setRemoveFiles(null); setRemoveTrashFailed(false);
+      setBatchDialog(null); setBatchTrashFailed(false); setSelectedIds([]);
+      void refreshList();
+    }
+    async function openRemoveDialog(row) {
+      stopInspection();
+      const controller = new AbortController();
+      inspection.current = controller;
+      setError(''); setRemoveTrashFailed(false); setRemoveFiles({ loading: true }); setRemoveTarget(row);
+      try {
+        const info = await action({ operation: 'inspect-project-files', ...catalogVersion(row) }, controller.signal);
+        if (controller.signal.aborted) return;
+        if (!Array.isArray(info?.files)) throw new Error(t('无法读取服务响应，请检查插件是否加载'));
+        setRemoveFiles({ files: info.files, keptExtras: info.keptExtras || [], missing: Boolean(info.missing) });
+      } catch (e) {
+        if (!controller.signal.aborted && e.status === 409) { resetCatalogConfirmation(); setError(e.message); }
+        else if (!controller.signal.aborted) setRemoveFiles({ error: e.message || t('操作失败') });
+      } finally {
+        if (inspection.current === controller) inspection.current = null;
+      }
+    }
+    const closeRemoveDialog = () => { stopInspection(); setRemoveTarget(null); setRemoveFiles(null); setRemoveTrashFailed(false); setError(''); };
+    const removeFromProjectList = target => perform(signal => action({ operation: 'remove-project', ...catalogVersion(target) }, signal), v => { acceptProjects(v.projects); setSelectedIds(prev => prev.filter(id => id !== target.id)); closeRemoveDialog(); setMessage(pptText('已移出列表（本地文件已保留）。可在对话中运行 ppt_check 重新加入。', 'Removed from the list (local files kept). Run ppt_check in chat to add it back.')); });
+    const trashProjectFiles = target => { setRemoveTrashFailed(false); return perform(async signal => { try { return await action({ operation: 'trash-project', ...catalogVersion(target), confirmed: true }, signal); } catch (e) { if (alive.current) setRemoveTrashFailed(true); throw e; } }, v => { acceptProjects(v.projects); setSelectedIds(prev => prev.filter(id => id !== target.id)); closeRemoveDialog(); const c = Array.isArray(v.trashedFiles) ? v.trashedFiles.length : 0; setMessage(c > 0 ? pptText('已将 ' + c + ' 个工程文件移入系统回收站并从列表移除，误删可在系统回收站还原。', 'Moved ' + c + ' project file(s) to the system Recycle Bin and removed from the list.') : pptText('原工程文件已不存在，已清理此列表记录。', 'Source files were already missing; removed the stale entry from the list.')); }, pptText('正在将工程文件移入系统回收站…', 'Moving project files to the Recycle Bin…')); };
     const toggleSelectProject = id => setSelectedIds(prev => prev.includes(id) ? prev.filter(i => i !== id) : [...prev, id]);
-    const runBatchRemove = ids => ids.length && perform(signal => action({ operation: 'remove-projects', ids }, signal), v => { acceptProjects(v.projects); setSelectedIds([]); setBatchDialog(null); setBatchTrashFailed(false); if (!v.projects.length) setBatchMode(false); setMessage(pptText('已将 ' + (v.removedCount || ids.length) + ' 个项目移出列表（本地文件已保留）。', 'Removed ' + (v.removedCount || ids.length) + ' project(s) from the list (local files kept).')); });
-    const runBatchTrash = ids => {
+    function openBatchDialog(kind) {
+      // Do not let a late background list refresh update an open confirmation.
+      const chosen = projects.filter(row => selectedIds.includes(row.id));
+      setError(''); setBatchTrashFailed(false);
+      setBatchDialog({ kind, chosen, ids: chosen.map(row => row.id), expectedProjects: chosen.map(catalogVersion) });
+    }
+    const runBatchRemove = ({ ids, expectedProjects }) => ids.length && perform(signal => action({ operation: 'remove-projects', ids, expectedProjects }, signal), v => { acceptProjects(v.projects); setSelectedIds([]); setBatchDialog(null); setBatchTrashFailed(false); if (!v.projects.length) setBatchMode(false); setMessage(pptText('已将 ' + (v.removedCount || ids.length) + ' 个项目移出列表（本地文件已保留）。', 'Removed ' + (v.removedCount || ids.length) + ' project(s) from the list (local files kept).')); });
+    const runBatchTrash = ({ ids, expectedProjects }) => {
       if (!ids.length) return;
       setBatchTrashFailed(false);
       return perform(async signal => {
-        try { return await action({ operation: 'trash-projects', ids, confirmed: true }, signal); }
+        try { return await action({ operation: 'trash-projects', ids, expectedProjects, confirmed: true }, signal); }
         catch (e) {
-          if (alive.current) {
+          if (alive.current && e.status !== 409) {
             setBatchTrashFailed(true);
-            void action({ operation: 'list' }).then(res => { if (alive.current && Array.isArray(res?.projects)) { setProjects(res.projects); const live = new Set(res.projects.map(r => r.id)); setSelectedIds(prev => prev.filter(id => live.has(id))); } }).catch(() => {});
+            void refreshList();
           }
           throw e;
         }
@@ -883,6 +959,10 @@ window.__ModuleLoader__.load({ id: 'dsh-ppt', factory: require => {
     function keepInputsAndReload() {
       const original = draftFor(slide), textKeys = new Set(fields.map(([k]) => k)), changedKeys = Object.keys(original).filter(k => JSON.stringify(draft[k]) !== JSON.stringify(original[k])), pending = { ...draft }, pendingImage = image;
       return perform(signal => action({ operation: 'open', id: project.id }, signal), v => {
+        if (project.deckId && project.deckId !== v.project.deckId) {
+          setError(pptText('此位置已换成另一份工程。请复制需要的内容后取消修改并重新打开。', 'Another project now occupies this path. Copy your edits before discarding them and reopening.'));
+          return;
+        }
         const row = v.project.slides.find(s => s.id === selected);
         if (!row) { setError(t("当前页已被删除，输入仍保留，请复制需要的内容后取消修改。")); return; }
         const latest = draftFor(row), merged = { ...latest }, shared = [];
@@ -891,7 +971,13 @@ window.__ModuleLoader__.load({ id: 'dsh-ppt', factory: require => {
         setMessage(t("已载入最新版本并保留你的修改，请核对后再保存。"));
       });
     }
-    function choose(row, discard = false) { if (!row || busy) return; if (dirty && !discard) { setPendingNav({ kind: 'slide', id: row.id }); return; } imageLoader.current.cancel(); setSelected(row.id); setDraft(draftFor(row)); setImage(null); setMessage(''); }
+    function choose(row, discard = false) {
+      if (!row || row.id === selected || busy || operations.current.size) return;
+      if (dirty && !discard) { setPendingNav({ kind: 'slide', id: row.id }); return; }
+      imageLoader.current.cancel();
+      setSelected(row.id); setDraft(draftFor(row)); setImage(null); setDirty(false);
+      setError(''); setMessage(''); setConflict(false); setOverlaps([]); setRaster('');
+    }
     function save(saveAs = false) {
       if (dataDirty) return;
       const original = draftFor(slide), patch = {};
@@ -916,12 +1002,12 @@ window.__ModuleLoader__.load({ id: 'dsh-ppt', factory: require => {
       if (draft.imageRemoved && !image) patch.image = null;
       else if (image) patch.image = { src: image.src, alt: image.alt, fit: image.fit, focalPoint: image.focalPoint || draft.imageFocalPoint || 'center', caption: image.caption };
       else if (slide?.image?.assetId && ((draft.imageFocalPoint || 'center') !== (original.imageFocalPoint || 'center') || (draft.imageAlt || '') !== (original.imageAlt || '') || (draft.imageFit || 'contain') !== (original.imageFit || 'contain'))) patch.image = { assetId: slide.image.assetId, alt: draft.imageAlt || '', fit: draft.imageFit || 'contain', ...(slide.image.caption ? { caption: slide.image.caption } : {}), focalPoint: draft.imageFocalPoint || 'center' };
-      return perform(signal => action({ operation: 'edit', id: project.id, expectedRevision: project.revision, slide: slide.id, patch, saveAs }, signal), v => { adopt(v.project, slide.id); setMessage(saveAs ? t("副本已保存，原文件保留。副本从工程生成，不包含 Office 手工修改。") : v.changed === false ? t("内容没有变化。") : t("已保存，HTML、PPTX 和工程文件已同步更新。")); });
+      return perform(signal => action({ operation: 'edit', ...projectVersion(project), slide: slide.id, patch, saveAs }, signal), v => { adopt(v.project, slide.id); setMessage(saveAs ? t("副本已保存，原文件保留。副本从工程生成，不包含 Office 手工修改。") : v.changed === false ? t("内容没有变化。") : t("已保存，HTML、PPTX 和工程文件已同步更新。")); });
     }
-    const remixProject = preset => !dataDirty && !dirty && perform(signal => action({ operation: 'remix', id: project.id, expectedRevision: project.revision, preset, saveAs: true }, signal), v => { adopt(v.project); setActiveTab('content'); const r = v.remixReport; setMessage(r ? pptText(`已生成改编副本（${r.originalCount} 页 → ${r.remixedCount} 页，被折叠的 ${r.foldedCount} 页要点已无损归档至备注），原稿保留。`, `Remixed copy created (${r.originalCount} → ${r.remixedCount} slides; ${r.foldedCount} omitted slides archived into notes). Original preserved.`) : pptText('已生成改编副本，原稿保留。', 'Remixed copy created; original preserved.')); }, pptText('正在按目标受众压缩改编并归档要点…', 'Remixing deck for target audience…'));
-    const applyStyle = (styleBody, doneMessage) => !dataDirty && !dirty && perform(signal => action({ operation: 'edit', id: project.id, expectedRevision: project.revision, ...styleBody }, signal), v => { adopt(v.project, selected); setMessage(doneMessage); });
-    const appendSlide = archetype => !dataDirty && !dirty && perform(signal => action({ operation: 'append', id: project.id, expectedRevision: project.revision, archetype }, signal), v => { adopt(v.project, v.selected); setActiveTab('content'); setMessage(t("已新增一页，可继续编辑或撤销。")); });
-    const commitOrder = (order, focusId) => perform(signal => action({ operation: 'edit', id: project.id, expectedRevision: project.revision, order }, signal), v => { adopt(v.project, focusId); setMessage(t("页面顺序已更新，可撤销。")); });
+    const remixProject = preset => !dataDirty && !dirty && perform(signal => action({ operation: 'remix', ...projectVersion(project), preset, saveAs: true }, signal), v => { adopt(v.project); setActiveTab('content'); const r = v.remixReport; setMessage(r ? pptText(`已生成改编副本（${r.originalCount} 页 → ${r.remixedCount} 页，被折叠的 ${r.foldedCount} 页要点已无损归档至备注），原稿保留。`, `Remixed copy created (${r.originalCount} → ${r.remixedCount} slides; ${r.foldedCount} omitted slides archived into notes). Original preserved.`) : pptText('已生成改编副本，原稿保留。', 'Remixed copy created; original preserved.')); }, pptText('正在按目标受众压缩改编并归档要点…', 'Remixing deck for target audience…'));
+    const applyStyle = (styleBody, doneMessage) => !dataDirty && !dirty && perform(signal => action({ operation: 'edit', ...projectVersion(project), ...styleBody }, signal), v => { adopt(v.project, selected); setMessage(doneMessage); });
+    const appendSlide = archetype => !dataDirty && !dirty && perform(signal => action({ operation: 'append', ...projectVersion(project), archetype }, signal), v => { adopt(v.project, v.selected); setActiveTab('content'); setMessage(t("已新增一页，可继续编辑或撤销。")); });
+    const commitOrder = (order, focusId) => perform(signal => action({ operation: 'edit', ...projectVersion(project), order }, signal), v => { adopt(v.project, focusId); setMessage(t("页面顺序已更新，可撤销。")); });
     function moveSlideAt(fromIndex, delta) {
       if (dataDirty || dirty) return;
       const toIndex = fromIndex + delta;
@@ -937,12 +1023,12 @@ window.__ModuleLoader__.load({ id: 'dsh-ppt', factory: require => {
       return commitOrder(order, moved);
     }
     const move = delta => moveSlideAt(index, delta);
-    const structure = (operation, slideId = slide.id) => !dataDirty && perform(signal => action({ operation, id: project.id, expectedRevision: project.revision, slide: slideId }, signal), v => { adopt(v.project, operation === 'remove' && selected !== slideId ? selected : v.selected); setMessage(operation === 'duplicate' ? t("页面已复制，图片、图表和备注一并保留，可撤销。") : t("页面已删除，可撤销。")); });
-    const undo = () => !dataDirty && perform(signal => action({ operation: 'undo', id: project.id, expectedRevision: project.revision }, signal), v => { adopt(v.project, selected); setMessage(t("已撤销上次修改。")); });
-    const render = () => !dataDirty && perform(signal => action({ operation: 'render', id: project.id, expectedRevision: project.revision }, signal), v => { adopt(v.project, selected); setMode('pptx'); setMessage(t("当前 PPTX 已生成逐页图片，请查看画面。")); }, t("正在渲染最终 PPTX，较大文件可能需要几分钟…"));
+    const structure = (operation, slideId = slide.id) => !dataDirty && perform(signal => action({ operation, ...projectVersion(project), slide: slideId }, signal), v => { adopt(v.project, operation === 'remove' && selected !== slideId ? selected : v.selected); setMessage(operation === 'duplicate' ? t("页面已复制，图片、图表和备注一并保留，可撤销。") : t("页面已删除，可撤销。")); });
+    const undo = () => !dataDirty && perform(signal => action({ operation: 'undo', ...projectVersion(project) }, signal), v => { adopt(v.project, selected); setMessage(t("已撤销上次修改。")); });
+    const render = () => !dataDirty && perform(signal => action({ operation: 'render', ...projectVersion(project) }, signal), v => { adopt(v.project, selected); setMode('pptx'); setMessage(t("当前 PPTX 已生成逐页图片，请查看画面。")); }, t("正在渲染最终 PPTX，较大文件可能需要几分钟…"));
     function download(kind, targetProject = project) {
       if ((dataDirty && targetProject === project) || !targetProject?.id) return;
-      const url = buildDownloadUrl({ id: targetProject.id, kind, revision: targetProject.revision ?? 0 });
+      const url = buildDownloadUrl({ ...downloadVersion(targetProject), kind });
       if (kind === 'pdf' || kind === 'png-zip') {
         return perform(async signal => {
           const response = await fetch(url.href, { credentials: 'same-origin', signal });
@@ -983,15 +1069,39 @@ window.__ModuleLoader__.load({ id: 'dsh-ppt', factory: require => {
     const createDemo = () => openCreated('create-demo', { lang: languageOf() }, pptText('已加载旗舰全景示例工程！可点击预览文字编辑、切换主题，或导出高管一页纸与 Remotion 视频分镜包。', 'Flagship showcase deck loaded! Edit slides, restyle themes, or export One-Pager & Remotion bundle.'), pptText('正在生成旗舰全景示例工程…', 'Building flagship showcase deck…'));
     const importOfficeDeck = payload => openCreated('import-office', payload, pptText('已从 HTML / Office / PDF 文档智能生成多页演示文稿，可继续编辑与导出。', 'Generated multi-slide presentation from HTML / Office / PDF file. Ready to edit or export.'), pptText('正在剖析 HTML / Office / PDF 文档并智能排布版式…', 'Profiling HTML / Office / PDF document into slides…'));
     const importDeck = payload => openCreated('import-pptx', payload, pptText('已导入并翻新 PPTX 工程，可直接预览编辑、导出讲义或按 P 开启提词台。', 'Imported and modernized .pptx into an editable project. Preview, edit, or export handout.'), pptText('正在解析外部 PPTX 并翻新工程…', 'Importing and modernizing .pptx…'));
-    const syncEditedPptx = payload => !dataDirty && !dirty && perform(signal => action({ operation: 'import-pptx', id: project.id, expectedRevision: project.revision, data: payload.data, modernize: true, preserveSourceTheme: false }, signal), v => { adopt(v.project, selected); refreshList(); setMessage(pptText('已将 Office 修改稿同步回当前工程（支持撤销）。', 'Synced Office-edited .pptx back into this project (undoable).')); }, pptText('正在导入 Office 修改稿并重建工程…', 'Syncing Office-edited .pptx into project…'));
+    // Both Office import controls use one operation, from the first byte
+    // through the revision-checked edit. No late FileReader callback can import
+    // into a project after a navigation, unmount or newer edit.
+    function syncEditedPptx(file) {
+      if (!file || !project || dirty || dataDirty || imageLoader.current.pending) return;
+      if (!/\.pptx$/i.test(file.name) || !file.size || file.size > 24 * 1024 * 1024) {
+        setError(pptText('请选择 24 MiB 以内的非空 .pptx 修改稿。', 'Choose a nonempty edited .pptx file up to 24 MiB.'));
+        return;
+      }
+      return perform(async signal => {
+        const reader = new FileReader();
+        const cancel = () => reader.abort();
+        signal.addEventListener('abort', cancel, { once: true });
+        let data;
+        try {
+          data = await new Promise((resolve, reject) => {
+            reader.onload = () => resolve(String(reader.result || ''));
+            reader.onerror = reader.onabort = () => reject(new Error(pptText('无法读取该 PPTX 文件，请重试。', 'Could not read the PPTX file. Try again.')));
+            reader.readAsDataURL(file);
+          });
+        } finally {
+          signal.removeEventListener('abort', cancel);
+        }
+        signal.throwIfAborted();
+        return action({ operation: 'import-pptx', ...projectVersion(project), data, modernize: true, preserveSourceTheme: false }, signal);
+      }, v => {
+        adopt(v.project, selected); refreshList();
+        setMessage(pptText('已将 Office 修改稿同步回当前工程（支持撤销）。', 'Synced Office-edited .pptx back into this project (undoable).'));
+      }, pptText('正在导入 Office 修改稿并重建工程…', 'Syncing Office-edited .pptx into project…'));
+    }
     function handleToolbarSyncFile(event) {
       const file = event.target.files?.[0]; event.target.value = '';
-      if (!file) return;
-      if (!/\.pptx$/i.test(file.name) || file.size > 24 * 1024 * 1024) { setError(pptText('请选择 24 MiB 以内的 .pptx 修改稿。', 'Choose an edited .pptx file up to 24 MiB.')); return; }
-      const reader = new FileReader();
-      reader.onload = () => { void syncEditedPptx({ data: String(reader.result || ''), fileName: file.name }); };
-      reader.onerror = () => setError(pptText('无法读取该 PPTX 文件，请重试。', 'Could not read the PPTX file. Try again.'));
-      reader.readAsDataURL(file);
+      return syncEditedPptx(file);
     }
     const pptTourSteps = typeof buildPptTourSteps === 'function' ? buildPptTourSteps({ project, editorMode, pptText }) : [];
     const currentImage = image?.src || (!draft.imageRemoved && slide?.image?.assetId && project.assets[slide.image.assetId]?.data);
@@ -1016,7 +1126,14 @@ window.__ModuleLoader__.load({ id: 'dsh-ppt', factory: require => {
         ? pptText('当前浏览器缺少安全随机数支持，无法打开交互预览。请使用新版浏览器。', 'Interactive preview requires a browser with secure random values.')
         : t("此项目尚无 HTML，请保存一次生成预览。"));
     const renderRaster = w => raster ? h('img', { className: 'render-page', src: raster, alt: t("最终 PPTX 第 ") + (index + 1) + t(" 页渲染结果") }) : h(W.Skeleton, { variant: 'card', label: t("正在载入当前页渲染…"), style: { width: w, margin: 'auto' } });
-    const setImgMeta = (imgKey, draftKey, val) => { if (image) setImage({ ...image, [imgKey]: val }); else { setDraft({ ...draft, [draftKey]: val }); setDirty(true); } };
+    const updateField = (key, value) => {
+      setDraft(previous => ({ ...previous, [key]: value }));
+      setDirty(true);
+    };
+    const setImgMeta = (imgKey, draftKey, val) => {
+      if (image) setImage(previous => ({ ...previous, [imgKey]: val }));
+      else updateField(draftKey, val);
+    };
     const focalOpts = [['center', '居中对齐 (Center)', 'Center'], ['top', '顶部优先 · 保护人像头部/顶栏 (Top)', 'Top (preserve faces / header)'], ['bottom', '底部优先 (Bottom)', 'Bottom'], ['left', '左侧优先 (Left)', 'Left'], ['right', '右侧优先 (Right)', 'Right']];
     const dlGroup = (zh, en, btns) => h('div', { className: 'ppt-download-group' },
       h('h4', null, pptText(zh, en)),
@@ -1046,7 +1163,13 @@ window.__ModuleLoader__.load({ id: 'dsh-ppt', factory: require => {
       !project && listError && !createOpen ? h(W.Status, { tone: 'error', className: 'ppt-recovery' },
         h('p', null, pptText('无法加载项目列表：', 'Could not load projects: ') + listError),
         h(W.Button, { icon: 'refresh', disabled: busy || listLoading, onClick: refreshList }, t('重试'))) : null,
-      error && !createOpen && h(W.Status,{tone:'error',className:'ppt-recovery'}, [h('p', { key: 'text' }, error), h('div', { key: 'actions', className: 'w-toolbar' }, [h(W.Button,{key:'retry',icon:'refresh','aria-busy':busy?'true':undefined,disabled:busy || dataDirty,onClick:() => project ? open(project.id) : (setError(''), refreshList())}, t("重试")), conflict && project ? h(W.Button, { key: 'reload', icon: 'download', disabled: busy || dataDirty, onClick: keepInputsAndReload }, t("载入最新版本，保留我的输入")) : null])]),
+      error && !createOpen && h(W.Status,{tone:'error',className:'ppt-recovery'}, [
+        h('p', { key: 'text' }, error),
+        h('div', { key: 'actions', className: 'w-toolbar' },
+          project && (dirty || conflict)
+            ? h(W.Button, { key: 'reload', icon: 'download', disabled: busy || dataDirty || imagePending, onClick: keepInputsAndReload }, t("载入最新版本，保留我的输入"))
+            : h(W.Button,{key:'retry', icon: 'refresh', 'aria-busy': busy ? 'true' : undefined, disabled: busy || dataDirty || imagePending, onClick: () => project ? open(project.id) : (setError(''), refreshList()) }, t("重试"))),
+      ]),
       h(W.Status, { tone: 'success' }, message), busy ? h(W.Status, null, job) : null,
       dataDirty ? h(W.Status, null, h('div', { className: 'ppt-data-warning' }, pptText('数据推演或材料尚未保存，成品仍是已保存版本。', 'Scenario or source changes are unsaved. Output still uses saved values.'), h(W.Button, { variant: 'ghost', icon: 'right', onClick: () => setActiveTab('data') }, pptText('前往数据与推演', 'Open data and what-if')))) : null,
       !project ? (listLoading && !projects.length && !listError
@@ -1057,8 +1180,8 @@ window.__ModuleLoader__.load({ id: 'dsh-ppt', factory: require => {
             : h(React.Fragment, null,
               h(W.Button, { size: 'sm', variant: 'ghost', disabled: busy, onClick: () => setSelectedIds(selectedIds.length === projects.length ? [] : projects.map(r => r.id)) }, selectedIds.length === projects.length ? pptText('取消全选', 'Deselect all') : pptText('全选 (' + projects.length + ')', 'Select all (' + projects.length + ')')),
               h('span', { className: 'ppt-batch-count' }, pptText('已选 ' + selectedIds.length + ' 项', selectedIds.length + ' selected')),
-              h(W.Button, { size: 'sm', disabled: busy || !selectedIds.length, onClick: () => { setError(''); setBatchTrashFailed(false); setBatchDialog('remove'); } }, pptText('批量移出列表', 'Remove selected')),
-              h(W.Button, { size: 'sm', variant: 'danger', icon: 'trash', disabled: busy || !selectedIds.length, onClick: () => { setError(''); setBatchTrashFailed(false); setBatchDialog('trash'); } }, pptText('批量移入回收站', 'Trash selected')),
+              h(W.Button, { size: 'sm', disabled: busy || !selectedIds.length, onClick: () => openBatchDialog('remove') }, pptText('批量移出列表', 'Remove selected')),
+              h(W.Button, { size: 'sm', variant: 'danger', icon: 'trash', disabled: busy || !selectedIds.length, onClick: () => openBatchDialog('trash') }, pptText('批量移入回收站', 'Trash selected')),
               h(W.Button, { size: 'sm', variant: 'ghost', disabled: busy, onClick: () => { setBatchMode(false); setSelectedIds([]); setBatchDialog(null); setBatchTrashFailed(false); } }, pptText('完成', 'Done')))),
           h(ProjectLibrary, { items: projects, language: languageOf(), t: pptText, searchHint: pptText('搜索标题或工程路径', 'Search titles or project paths'), searchText: row => row.title + ' ' + row.path + ' ' + (row.theme || ''), updatedAt: row => row.updatedAt, renderItem: renderProjectRow }))
         : listError ? null : h(PptStart, { busy, open: openCreateModal, demo: createDemo, copy: copyExample }))
@@ -1101,7 +1224,7 @@ window.__ModuleLoader__.load({ id: 'dsh-ppt', factory: require => {
             h('div', { className: 'ppt-preview-help' }, h('p', { className: 'muted' }, mode === 'html' ? pptText('这是 HTML 放映预览。单击文字定位编辑框，双击文字直接原地改写并同步 PPTX；左侧目录支持拖拽调序；独立打开 HTML 按 P 开启双屏演讲者提词台（含 L 键虚拟激光笔）。', 'This is the HTML playback preview. Click text to focus its field, or double-click text to edit inline and sync to PPTX. Drag slides in the left rail to reorder; press P in standalone HTML for Dual-Screen Presenter View.') : t("这是当前 PPTX 文件的实际渲染图片，仍需检查每页画面；PowerPoint / WPS 可能因字体环境而不同。"))),
             project.render?.missingFonts?.length ? h('div', { role: 'alert', className: 'notice error' }, t("渲染引擎报告缺失字体：") + project.render.missingFonts.join('、') + t("。请替换为目标电脑可用字体后重新渲染。")) : null,
             h('details', { className: 'card', 'data-dsh-card': '' }, h('summary', null, t("质量提醒（") + (project.quality.warningCount + project.quality.errorCount) + (languageOf() === 'en' ? ')' : '）')), h('div', { className: 'ppt-issue-list' }, (project.quality.issues || []).map((issue, i) => h('div', { key: i, className: 'ppt-issue-row' }, h('p', null, (issue.slide > 0 ? t("第 ") + issue.slide + t(" 页：") : "") + (languageOf() === 'en' ? issue.messageEn : issue.message) + (languageOf() === 'en' ? ' ' : '；') + (languageOf() === 'en' ? issue.suggestionEn : issue.suggestion)), issue.slide > 0 && project.slides[issue.slide - 1] ? h(W.Button, { className: 'ppt-issue-jump', icon: 'right', disabled: busy || imagePending, onClick: () => switchEditorMode('studio', project.slides[issue.slide - 1]) }, t("查看此页")) : null)))),
-            h('p', { className: 'w-muted' }, pptText('快捷键：Ctrl/⌘+S 保存 · Esc 取消或返回 · Alt+←/→ 切换页面 · 独立放映按 P 开提词台 / L 激光笔', 'Shortcuts: Ctrl/⌘+S save · Esc cancel or go back · Alt+←/→ switch slides · Standalone HTML: P Presenter View / L Laser'))),
+            h('p', { className: 'w-muted' }, pptText('快捷键：Ctrl/⌘+S 保存 · Ctrl/⌘+Shift+S 另存副本 · Esc 取消或返回 · Alt+←/→ 切换页面 · 独立放映按 P 开提词台 / L 激光笔', 'Shortcuts: Ctrl/⌘+S save · Ctrl/⌘+Shift+S save a copy · Esc cancel or go back · Alt+←/→ switch slides · Standalone HTML: P Presenter View / L Laser'))),
           h(W.SplitResizer, { ...inspectorSplit.resizerProps, className: 'ppt-split-resizer ppt-split-resizer-right', label: pptText('调整属性检查器宽度', 'Resize inspector') }),
           h('aside', { className: 'ppt-inspector', 'aria-label': pptText('页面与辅助工具', 'Slide properties and tools') },
             h('section', { className: 'ppt-inspector-panel', hidden: activeTab !== 'content' },
@@ -1136,7 +1259,7 @@ window.__ModuleLoader__.load({ id: 'dsh-ppt', factory: require => {
                 h('h3', { 'data-dsh-serif': '' }, pptText('页面内容', 'Slide content')),
                 dirty && h('p', { className: 'dirty' }, t("有未保存修改，请先保存或取消，再切换页面。")),
                 overlaps.length ? h('div', { className: 'notice' }, h('strong', null, t("这些字段也被修改过，请比较后决定是否保存：")), overlaps.map(row => h('div', { key: row.key }, h('strong', null, t(fields.find(([k]) => k === row.key)[1])), h('p', null, t("最新版本：") + row.latest), h('p', null, t("你的修改：") + row.yours)))) : null,
-                h('div', { key: 'title' }, h('label', { htmlFor: controlId + '-title' }, t('标题')), h(W.Input, { id: controlId + '-title', inputRef: el => { fieldRefs.current.title = el; }, disabled: busy || dataDirty, value: draft.title || '', maxLength: 8000, onChange: e => { setDraft({ ...draft, title: e.target.value }); setDirty(true); } })),
+                h('div', { key: 'title' }, h('label', { htmlFor: controlId + '-title' }, t('标题')), h(W.Input, { id: controlId + '-title', inputRef: el => { fieldRefs.current.title = el; }, disabled: busy || dataDirty, value: draft.title || '', maxLength: 8000, onChange: e => updateField('title', e.target.value) })),
                 typeof SlideArchetypeEditor === 'function' ? h(SlideArchetypeEditor, { slide, draft, hasImage: Boolean(currentImage), disabled: busy || dataDirty, controlId, onChange: nextDraft => { setDraft(nextDraft); setDirty(true); } }) : null,
                 fields.filter(([key]) => {
                   if (key === 'title') return false;
@@ -1156,8 +1279,8 @@ window.__ModuleLoader__.load({ id: 'dsh-ppt', factory: require => {
                   return Boolean(slide[key] || draft[key] || ['statement', 'callout', 'issue-tree'].includes(al));
                 }).map(([key, label]) => h('div', { key }, h('label', { htmlFor: controlId + '-' + key }, t(label)),
                   ['title', 'kicker', 'takeaway', 'source', 'language', 'filename', 'url', 'xLabel', 'yLabel'].includes(key)
-                    ? h(W.Input, { id: controlId + '-' + key, inputRef: el => { fieldRefs.current[key] = el; }, disabled: busy || dataDirty, value: draft[key] || '', maxLength: 8000, onChange: e => { setDraft({ ...draft, [key]: e.target.value }); setDirty(true); } })
-                    : h('textarea', { id: controlId + '-' + key, ref: el => { fieldRefs.current[key] = el; }, disabled: busy || dataDirty, value: draft[key] || '', rows: key === 'code' ? 8 : key === 'mermaid' ? 5 : key === 'bullets' ? 4 : 2, style: key === 'code' ? { fontFamily: 'ui-monospace, Consolas, monospace', fontSize: '12.5px' } : undefined, maxLength: (key === 'mermaid' || key === 'code') ? 16000 : 8000, placeholder: key === 'formula' ? '\\frac{1}{n}\\sum_{i=1}^{n}(y_i - \\hat{y}_i)^2' : key === 'mermaid' ? 'flowchart LR\n  A([Start]) --> B{Decision}\n  B -->|Yes| C[Result]' : key === 'code' ? 'export function run() {\n  return "ok";\n}' : undefined, onChange: e => { setDraft({ ...draft, [key]: e.target.value }); setDirty(true); } }))),
+                    ? h(W.Input, { id: controlId + '-' + key, inputRef: el => { fieldRefs.current[key] = el; }, disabled: busy || dataDirty, value: draft[key] || '', maxLength: 8000, onChange: e => updateField(key, e.target.value) })
+                    : h('textarea', { id: controlId + '-' + key, ref: el => { fieldRefs.current[key] = el; }, disabled: busy || dataDirty, value: draft[key] || '', rows: key === 'code' ? 8 : key === 'mermaid' ? 5 : key === 'bullets' ? 4 : 2, style: key === 'code' ? { fontFamily: 'ui-monospace, Consolas, monospace', fontSize: '12.5px' } : undefined, maxLength: (key === 'mermaid' || key === 'code') ? 16000 : 8000, placeholder: key === 'formula' ? '\\frac{1}{n}\\sum_{i=1}^{n}(y_i - \\hat{y}_i)^2' : key === 'mermaid' ? 'flowchart LR\n  A([Start]) --> B{Decision}\n  B -->|Yes| C[Result]' : key === 'code' ? 'export function run() {\n  return "ok";\n}' : undefined, onChange: e => updateField(key, e.target.value) }))),
                 h('details', { className: 'ppt-image-section', open: !!image || (!!slide.imageBrief && !slide.image) },
                   h('summary', null, slide.imageBrief && !slide.image ? pptText('图片（智能配图槽位待替换）', 'Image (Visual Brief pending)') : pptText('图片', 'Image')),
                   slide.imageBrief && !slide.image ? h('div', { className: 'notice', style: { marginBottom: '10px', fontSize: '12px' } }, h('strong', null, pptText('智能配图蓝图：', 'Visual Brief: ')), typeof slide.imageBrief === 'string' ? slide.imageBrief : (slide.imageBrief.prompt || pptText('点击下方上传最终配图以一键替换蓝图占位', 'Upload final photo below to replace this slot')), typeof slide.imageBrief === 'object' && slide.imageBrief.aspect ? ' · ' + slide.imageBrief.aspect : '') : null,
@@ -1228,6 +1351,8 @@ window.__ModuleLoader__.load({ id: 'dsh-ppt', factory: require => {
       removeTarget && !project ? h(W.Dialog, { className: 'pptw ppt-dialog', title: pptText('移除项目：' + removeTarget.title, 'Remove project: ' + removeTarget.title), closeLabel: pptText('取消', 'Cancel'), busy, onClose: closeRemoveDialog },
         h('p', null, pptText('请选择处理方式：「仅移出列表」不会改动本地文件；「移入系统回收站」会将下方关联工程文件移入系统回收站（误删可在系统回收站还原）。', 'Choose how to remove this project: "Remove from list" keeps local files untouched; "Move to Recycle Bin" moves the project files listed below to the system Recycle Bin where they can be restored.')),
         removeFiles?.loading ? h('p', { className: 'muted' }, pptText('正在检查关联文件…', 'Checking project files…'))
+          : removeFiles?.error ? h(W.Status, { tone: 'error' }, removeFiles.error,
+              h(W.Button, { icon: 'refresh', disabled: busy, onClick: () => openRemoveDialog(removeTarget) }, t('重试')))
           : removeFiles?.missing ? h('p', { className: 'muted' }, pptText('原工程文件已不在磁盘上，任一操作都会直接清理这条列表记录。', 'The source files are already missing on disk; either action will cleanly remove this stale entry.'))
           : removeFiles?.files?.length ? h('div', null,
               h('p', { className: 'muted', style: { marginBottom: '4px' } }, pptText('将移入回收站的关联文件（共 ' + removeFiles.files.length + ' 个）：', 'Files to move to Recycle Bin (' + removeFiles.files.length + '):')),
@@ -1238,10 +1363,10 @@ window.__ModuleLoader__.load({ id: 'dsh-ppt', factory: require => {
         removeTrashFailed ? h('p', { className: 'muted' }, pptText('如果文件正被 PowerPoint / WPS 占用，或所在磁盘（如共享盘/U 盘）不支持回收站，可先关闭软件重试，或点击下方「改用仅移出列表」。', 'If a file is open in PowerPoint / WPS or on a drive without Recycle Bin support, close the app and retry, or choose "Remove from list only" below.')) : null,
         h('div', { className: 'w-toolbar' },
           h(W.Button, { variant: removeTrashFailed ? 'primary' : undefined, disabled: busy, onClick: () => removeFromProjectList(removeTarget) }, removeTrashFailed ? pptText('改用仅移出列表（保留文件）', 'Use remove from list only') : pptText('仅移出列表（保留文件）', 'Remove from list only')),
-          h(W.Button, { variant: 'danger', icon: 'trash', disabled: busy, onClick: () => trashProjectFiles(removeTarget) }, pptText('移入系统回收站', 'Move files to Recycle Bin')),
+          h(W.Button, { variant: 'danger', icon: 'trash', disabled: busy || !removeFiles?.files?.length, onClick: () => trashProjectFiles(removeTarget) }, pptText('移入系统回收站', 'Move files to Recycle Bin')),
           h(W.Button, { variant: 'ghost', disabled: busy, onClick: closeRemoveDialog }, pptText('取消', 'Cancel')))) : null,
       batchDialog && !project ? (() => {
-        const chosen = projects.filter(r => selectedIds.includes(r.id)), isTrash = batchDialog === 'trash';
+        const { chosen } = batchDialog, isTrash = batchDialog.kind === 'trash';
         const closeBatch = () => { setBatchDialog(null); setBatchTrashFailed(false); setError(''); };
         return h(W.Dialog, { className: 'pptw ppt-dialog', title: isTrash ? pptText('批量移入系统回收站（' + chosen.length + ' 个项目）', 'Move ' + chosen.length + ' project(s) to Recycle Bin') : pptText('批量移出列表（' + chosen.length + ' 个项目）', 'Remove ' + chosen.length + ' project(s) from list'), closeLabel: pptText('取消', 'Cancel'), busy, onClose: closeBatch },
           h('p', null, isTrash ? pptText('将把以下 ' + chosen.length + ' 个项目的 .pptx / .html / .json 文件一并移入系统回收站（误删可在系统回收站还原）；若任一文件被占用，会立即停止后续移入以保护剩余工程。', 'Moves the .pptx, .html, and .json files of the ' + chosen.length + ' selected project(s) to the system Recycle Bin. If any file is locked, remaining projects are left intact.') : pptText('仅将以下 ' + chosen.length + ' 个项目移出工作台列表，本地文件全部保留。', 'Removes only the ' + chosen.length + ' selected project(s) from the workbench list; all local files stay untouched.')),
@@ -1250,9 +1375,9 @@ window.__ModuleLoader__.load({ id: 'dsh-ppt', factory: require => {
           batchTrashFailed ? h('p', { className: 'muted' }, pptText('部分文件被占用或所在磁盘不支持回收站。可关闭占用软件后重试，或点击「改用批量仅移出列表」。', 'Some files are locked or on a drive without Recycle Bin support. Close any app using them and retry, or remove the remaining entries from the list only.')) : null,
           h('div', { className: 'w-toolbar' },
             isTrash ? h(React.Fragment, null,
-              batchTrashFailed ? h(W.Button, { variant: 'primary', disabled: busy || !chosen.length, onClick: () => runBatchRemove(chosen.map(r => r.id)) }, pptText('改用批量仅移出列表（保留文件）', 'Use batch remove from list only')) : null,
-              h(W.Button, { variant: 'danger', icon: 'trash', disabled: busy || !chosen.length, onClick: () => runBatchTrash(chosen.map(r => r.id)) }, pptText('确认批量移入回收站', 'Confirm move to Recycle Bin')))
-              : h(W.Button, { variant: 'primary', disabled: busy || !chosen.length, onClick: () => runBatchRemove(chosen.map(r => r.id)) }, pptText('确认批量移出列表', 'Confirm remove from list')),
+              batchTrashFailed ? h(W.Button, { variant: 'primary', disabled: busy || !chosen.length, onClick: () => runBatchRemove(batchDialog) }, pptText('改用批量仅移出列表（保留文件）', 'Use batch remove from list only')) : null,
+              h(W.Button, { variant: 'danger', icon: 'trash', disabled: busy || !chosen.length, onClick: () => runBatchTrash(batchDialog) }, pptText('确认批量移入回收站', 'Confirm move to Recycle Bin')))
+              : h(W.Button, { variant: 'primary', disabled: busy || !chosen.length, onClick: () => runBatchRemove(batchDialog) }, pptText('确认批量移出列表', 'Confirm remove from list')),
             h(W.Button, { variant: 'ghost', disabled: busy, onClick: closeBatch }, pptText('取消', 'Cancel'))));
       })() : null,
       typeof PptCreateDialog === 'function' ? h(PptCreateDialog, { open: createOpen, initialMode: createMode, busy, error, onClearError: () => setError(''), onClose: () => { setError(''); setCreateOpen(false); }, onCreate: createDeck, onCreateDemo: createDemo, onImport: importDeck, onImportOffice: importOfficeDeck, onError: setError }) : null);
